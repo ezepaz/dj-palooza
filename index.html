@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DJ Palooza - Live Bass & Progressive House Deck</title>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Montserrat:wght@300;400;600;800&display=swap" rel="stylesheet">
+    <!-- FontAwesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="index.css">
+</head>
+<body>
+    <!-- Password Protection Overlay -->
+    <div id="password-screen" class="password-overlay">
+        <div class="password-card glass">
+            <div class="password-logo">
+                <span class="logo-accent"><i class="fa-solid fa-guitar"></i> DJ</span> PALOOZA
+            </div>
+            <p class="password-desc">Ingresa la clave de acceso para iniciar el show</p>
+            <div class="password-input-group">
+                <input type="password" id="app-passcode" placeholder="Clave de acceso..." autofocus autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" />
+                <button id="btn-enter" class="btn btn-primary">ACCEDER</button>
+            </div>
+            <div id="password-error" class="password-error-msg" style="display: none;">Clave incorrecta. Inténtalo de nuevo.</div>
+            <div class="password-help-msg">
+                <i class="fa-solid fa-circle-info"></i> La clave distingue entre mayúsculas y minúsculas (escribe todo en minúsculas). Tu sesión se recordará en este dispositivo para futuros accesos.
+            </div>
+        </div>
+    </div>
+
+    <!-- Background Blur/YouTube Container -->
+    <div class="video-background-container">
+        <div id="deck-a-player" class="yt-player-frame"></div>
+        <div id="deck-b-player" class="yt-player-frame"></div>
+        <audio id="local-player-a" style="display: none;"></audio>
+        <audio id="local-player-b" style="display: none;"></audio>
+        <div class="video-overlay"></div>
+    </div>
+
+    <!-- main app container -->
+    <div class="app-container">
+        
+        <!-- Header -->
+        <header class="app-header">
+            <div class="header-logo">
+                <span class="logo-accent"><i class="fa-solid fa-guitar"></i> DJ</span> PALOOZA
+            </div>
+            <div class="system-status">
+                <div class="midi-status-badge" id="midi-status" title="Estado de tu Pioneer DDJ-WeGO USB">
+                    <i class="fa-solid fa-plug"></i> MIDI DESCONECTADO
+                </div>
+                <div class="status-indicator live-pulse"></div>
+                <span id="status-text">DECK LISTO</span>
+            </div>
+        </header>
+
+        <!-- Main Workspace -->
+        <main class="app-workspace">
+            
+            <!-- Left Panel: Setlist and Controls -->
+            <section class="panel panel-left glass">
+                <div class="panel-header">
+                    <h2><i class="fa-solid fa-list-ul"></i> Setlist del Show</h2>
+                    <span class="track-count" id="track-count">0 Temas</span>
+                    <span class="track-count duration-badge" id="set-duration">Duración Real: 00:00:00</span>
+                </div>
+                
+                <!-- Setlist Toolbar: Sync, Save, Automix Export -->
+                <div class="setlist-toolbar" style="display: flex; gap: 6px; padding: 8px 12px; background: rgba(0,0,0,0.25); border-bottom: 1px solid var(--glass-border);">
+                    <button id="btn-import" class="btn btn-secondary btn-toolbar-action" title="Recargar desde setlist.csv"><i class="fa-solid fa-rotate"></i> SYNC</button>
+                    <button id="btn-save-setlist" class="btn btn-secondary btn-toolbar-action" title="Guardar cambios de la lista en setlist.csv"><i class="fa-solid fa-floppy-disk"></i> GUARDAR</button>
+                    <button id="btn-export-mix" class="btn btn-primary btn-toolbar-action" style="background: linear-gradient(135deg, #10b981, #059669);" title="Unir en MP3 Continuo"><i class="fa-solid fa-compact-disc"></i> AUTOMIX</button>
+                </div>
+
+                <!-- Setlist Search Bar -->
+                <div class="search-section" style="padding: 6px 12px;">
+                    <input type="text" id="search-tracks-input" placeholder="🔍 Buscar por título, artista o capa..." />
+                </div>
+
+                <!-- Compact 1-Row Automix & Editing Bar -->
+                <div class="automix-section" style="padding: 6px 10px; background: rgba(0,0,0,0.3); border-bottom: 1px solid var(--glass-border); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span style="font-size: 0.7rem; color: #a7f3d0; font-weight: 700;" title="Marcas de compás de entrada y salida para el tema activo"><i class="fa-solid fa-scissors"></i> MARCAS:</span>
+                    <label style="font-size: 0.68rem; color: #ccc; display: flex; align-items: center; gap: 4px; margin: 0;">IN <input type="number" id="edit-entry" style="width: 44px; background: #222; border: 1px solid #444; color: #fff; text-align: center; border-radius: 4px; padding: 2px;" /></label>
+                    <label style="font-size: 0.68rem; color: #ccc; display: flex; align-items: center; gap: 4px; margin: 0;">OUT <input type="number" id="edit-exit" style="width: 44px; background: #222; border: 1px solid #444; color: #fff; text-align: center; border-radius: 4px; padding: 2px;" /></label>
+                    <button id="btn-apply-track" class="btn btn-secondary" style="padding: 3px 8px; font-size: 0.68rem; height: 22px;">APLICAR</button>
+                    <button id="btn-analyze-track" class="btn btn-primary" style="padding: 3px 8px; font-size: 0.68rem; height: 22px; background: linear-gradient(135deg, #8b5cf6, #6d28d9); margin-left: auto;" title="Analizar Pista con IA"><i class="fa-solid fa-brain"></i> IA</button>
+                </div>
+
+                <!-- Setlist list (Spacious) -->
+                <div class="setlist-container scrollable-y" id="setlist-tracks">
+                    <!-- Dynamic Tracks go here -->
+                </div>
+
+                <!-- Performance Quick Mode (Compact Dual Buttons) -->
+                <div class="performance-actions" style="padding: 8px 12px; display: flex; gap: 8px;">
+                    <button id="btn-bass-mode" class="btn btn-bass" style="flex: 1; font-size: 0.72rem; padding: 8px 4px; margin: 0;" title="Atenúa graves del set para tocar encima">
+                        <span class="btn-icon"><i class="fa-solid fa-guitar"></i></span>
+                        <span class="btn-text">MODO BAJO</span>
+                    </button>
+                    
+                    <button id="btn-vj-mode" class="btn btn-secondary btn-vj" style="flex: 1; font-size: 0.72rem; padding: 8px 4px; margin: 0;" title="Proyección de visuales reactivos en pantalla completa">
+                        <span class="btn-icon"><i class="fa-solid fa-expand"></i></span>
+                        <span class="btn-text">VJ PROYECCIÓN</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- Center Panel: Theatrical Script & Visualizer -->
+            <section class="panel panel-center glass">
+                <!-- Floating Exit VJ Button -->
+                <button id="btn-close-vj" class="btn-close-vj" title="Salir de Proyección Completa VJ">
+                    <i class="fa-solid fa-xmark"></i> Salir de VJ
+                </button>
+
+                <!-- Show Flow & Energy Controller -->
+                <div class="show-flow-panel glass-inner" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 12px; margin-bottom: 12px;">
+                    <div id="show-flow-time" style="font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; font-weight: 700; color: #a7f3d0; text-shadow: 0 0 8px rgba(167, 243, 208, 0.3); letter-spacing: 0.5px;">00:00:00 / 00:00:00</div>
+                    
+                    <!-- Visual Show Timeline Bar -->
+                    <div class="show-timeline-container">
+                        <div class="show-timeline-track">
+                            <div id="show-timeline-fill"></div>
+                            <div id="show-timeline-handle"></div>
+                            <div id="show-timeline-explosion-marker" title="Explosión de Energía"></div>
+                        </div>
+                    </div>
+
+                    <div class="show-flow-buttons" style="display: flex; gap: 8px; flex: 1; max-width: 260px; justify-content: flex-end; margin-bottom: 0;">
+                        <button id="btn-flow-delay" class="btn-flow-control btn-flow-delay" style="padding: 4px 8px; font-size: 0.65rem; height: 26px; border-radius: 4px;" title="Retrasar explosión (atrasar temas de alta energía)"><i class="fa-solid fa-hourglass-half"></i> Retrasar</button>
+                        <button id="btn-flow-advance" class="btn-flow-control btn-flow-advance" style="padding: 4px 8px; font-size: 0.65rem; height: 26px; border-radius: 4px;" title="Adelantar explosión (adelantar temas de alta energía)"><i class="fa-solid fa-bolt"></i> Adelantar</button>
+                    </div>
+                </div>
+
+                <!-- Traktor-Style Deck Transport Controls -->
+                <div class="traktor-deck-controls" style="margin-bottom: 12px;">
+                    <button id="btn-prev" class="traktor-btn btn-cue" title="CUE - Reiniciar desde el inicio del Compás">CUE</button>
+                    <button id="btn-play-pause" class="traktor-btn btn-play" title="PLAY / PAUSE"><i class="fa-solid fa-play"></i> PLAY</button>
+                    <button id="btn-automix-toggle" class="traktor-btn btn-sync-active active" title="SYNC - Auto-Mix y Sincronización">SYNC</button>
+                    <button id="btn-loop32" class="traktor-btn btn-loop" title="LOOP 32 - Capturar y repetir últimos 32 compases en bucle"><i class="fa-solid fa-arrows-spin"></i> LOOP 32</button>
+                    <button id="btn-next" class="traktor-btn btn-mix" title="MIX - Mezclar tema siguiente"><i class="fa-solid fa-forward"></i> MIX</button>
+                </div>
+
+                <!-- Visualizer and Master Controls overlay -->
+                <div class="master-deck-hud">
+                    <!-- Deck A Indicator -->
+                    <div class="deck-hud-status active-deck" id="hud-deck-a">
+                        <div class="deck-label">DECK A</div>
+                        <div class="deck-song-title" id="deck-a-title">En Espera</div>
+                        <div class="deck-volume-bar"><div class="vol-fill" id="deck-a-vol-fill" style="width: 100%;"></div></div>
+                    </div>
+
+                    <!-- Crossfader Controller -->
+                    <div class="crossfader-hud">
+                        <span class="bpm-badge" id="hud-bpm">122 <small>BPM</small></span>
+                        
+                        <!-- 32-Bar Phrasing HUD -->
+                        <div class="phrasing-hud" title="Estándar de Oro de 32 Compases - Phrasing">
+                            <div class="phrasing-label">ABS: <span id="abs-bar-num" style="color: #fff">01</span> | FRASE: <span id="phrasing-num" class="gold-accent">01</span> / 32</div>
+                            <div class="phrasing-bar-progress"><div class="phrasing-bar-fill" id="phrasing-fill" style="width: 3.125%;"></div></div>
+                        </div>
+
+                        <div class="crossfader-track">
+                            <input type="range" id="crossfader" min="0" max="100" value="50" class="custom-range" />
+                        </div>
+                        <div class="automix-badge" id="automix-badge">
+                            <i class="fa-solid fa-robot"></i> AUTO-MIX ACTIVO
+                        </div>
+                    </div>
+
+                    <!-- Deck B Indicator -->
+                    <div class="deck-hud-status" id="hud-deck-b">
+                        <div class="deck-label">DECK B</div>
+                        <div class="deck-song-title" id="deck-b-title">Vacio</div>
+                        <div class="deck-volume-bar"><div class="vol-fill" id="deck-b-vol-fill" style="width: 0%;"></div></div>
+                    </div>
+                </div>
+
+                <!-- Theatrical Prompt Display -->
+                <div class="theatrical-prompt glass-inner">
+                    <div class="theatrical-label"><i class="fa-solid fa-masks-theater"></i> INTRODUCCIÓN TEATRAL / NOTAS DEL SHOW</div>
+                    <div class="theatrical-content" id="theatrical-content">
+                        "El silencio precede a la tormenta. Deja que las notas graves comiencen a vibrar como el latido de un corazón de roca que despierta..."
+                    </div>
+                </div>
+
+                <!-- Beat Reactive Double Canvas -->
+                <div class="double-visualizer-container">
+                    <!-- Active Deck Visualizer -->
+                    <div class="visualizer-deck-card active-card glass-inner">
+                        <div class="visualizer-deck-header">
+                            <span class="visualizer-deck-label" id="vis-active-label"><i class="fa-solid fa-compact-disc fa-spin"></i> EN VIVO (DECK A)</span>
+                            <div class="time-readout">
+                                <span id="current-time">00:00</span> / <span id="total-time">00:00</span>
+                            </div>
+                        </div>
+                        <canvas id="active-visualizer"></canvas>
+                    </div>
+                    
+                    <!-- Next Deck Visualizer -->
+                    <div class="visualizer-deck-card next-card glass-inner">
+                        <div class="visualizer-deck-header">
+                            <span class="visualizer-deck-label" id="vis-next-label"><i class="fa-solid fa-forward-step"></i> PREPARADO (DECK B)</span>
+                            <div class="next-track-readout" id="vis-next-track-name">Siguiente: Ninguno</div>
+                        </div>
+                        <canvas id="next-visualizer"></canvas>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Right Panel: Synced Bass Tablature -->
+            <section class="panel panel-right glass">
+                <div class="panel-header">
+                    <h2><i class="fa-solid fa-music"></i> Tablatura de Bajo en Vivo</h2>
+                    <div class="tab-controls">
+                        <button id="btn-scroll-sync" class="btn btn-sm btn-active" title="Sincronizar desplazamiento"><i class="fa-solid fa-arrows-up-down"></i> Auto-Scroll</button>
+                        <button id="btn-font-plus" class="btn btn-sm" title="Aumentar fuente"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
+                        <button id="btn-font-minus" class="btn btn-sm" title="Disminuir fuente"><i class="fa-solid fa-magnifying-glass-minus"></i></button>
+                    </div>
+                </div>
+
+                <!-- Giant Relative Major Tonality Box for Live Improvisation -->
+                <div class="giant-tonality-box glass-inner">
+                    <span class="tonality-label"><i class="fa-solid fa-scale-balanced"></i> ESCALA / TONO MAYOR DE IMPROVISACIÓN</span>
+                    <span class="tonality-value" id="giant-tonality-val">C MAYOR</span>
+                </div>
+
+                <!-- Tablature scrolling window -->
+                <div class="tablature-viewer scrollable-y" id="tab-viewer">
+                    <div class="tab-scroller-content" id="tab-content">
+                        <!-- Synced tabs are generated here -->
+                        <div class="tab-placeholder">
+                            <i class="fa-solid fa-guitar"></i>
+                            <p>Selecciona un tema para cargar su tablatura...</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="tuning-indicator">
+                    <span>Afinación Estándar: <strong>E A D G</strong></span>
+                    <span id="current-section-badge">SECCIÓN: INTRO</span>
+                </div>
+            </section>
+
+        </main>
+    </div>
+
+    <!-- YouTube API loader -->
+    <script src="https://www.youtube.com/iframe_api"></script>
+    <script src="app.js"></script>
+</body>
+</html>
