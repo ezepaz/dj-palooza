@@ -3,3 +3,8 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+
+# Biblioteca local y caché de análisis/conversiones
+library.db
+library.db-journal
+cache/

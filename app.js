@@ -144,6 +144,7 @@ let lastBeatTimeActive = 0;
 let lastBeatTimeNext = 0;
 let mockAudioFreqsActive = new Array(64).fill(0);
 let mockAudioFreqsNext = new Array(64).fill(0);
+const realSpectrumBuf = new Float32Array(64);
 
 // Initialize App
 document.addEventListener("DOMContentLoaded", () => {
@@ -191,8 +192,34 @@ function initPasscode() {
     });
 }
 
+// Motor de audio propio (audio-engine.js): se crea con el primer gesto del usuario
+function ensureAudioEngine() {
+    const engine = window.djEngine;
+    if (!engine) return null;
+    if (!engine.ready) {
+        try {
+            engine.init({ A: localPlayerA, B: localPlayerB });
+            updateDeckVolumes();
+        } catch (err) {
+            console.error("No se pudo iniciar el motor de audio:", err);
+            return null;
+        }
+    }
+    engine.resume();
+    return engine;
+}
+
+// Tema cargado en cada deck (lo usa el mixer)
+window.getDeckTrack = function (deckId) {
+    if (deckLoaded[deckId]) return deckLoaded[deckId];
+    if (!setlist.length) return null;
+    const nextIndex = (activeTrackIndex + 1) % setlist.length;
+    return deckId === activeDeck ? setlist[activeTrackIndex] : setlist[nextIndex];
+};
+
 // Silent Web Audio / HTML5 Audio unlocking for tablet autoplay policies
 function unlockAudioContext(e) {
+    ensureAudioEngine();
     if (e && e.target && (e.target.id === "btn-play-pause" || e.target.closest("#btn-play-pause"))) {
         return;
     }
@@ -358,7 +385,7 @@ function initUI() {
                 fetch("/analyze_track", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ youtubeId: track.youtubeId })
+                    body: JSON.stringify({ youtubeId: track.youtubeId, libraryId: track.libraryId })
                 })
                 .then(res => res.json())
                 .then(data => {
@@ -370,9 +397,12 @@ function initUI() {
                         return;
                     }
                     
-                    // Update track in memory
-                    track.bpm = data.bpm;
+                    // Update track in memory (BPM exacto del beatgrid)
+                    track.bpm = data.bpmExact ? Math.round(data.bpmExact * 100) / 100 : data.bpm;
                     track.key = data.key;
+                    if (data.libraryId) track.libraryId = data.libraryId;
+                    if (window.djLibrary) window.djLibrary.reload();
+                    if (window.djDecks && data.libraryId) window.djDecks.invalidate(data.libraryId);
                     
                     alert(`Análisis exitoso:\nBPM: ${data.bpm}\nClave: ${data.key}\n\nRecuerda GUARDAR CSV.`);
                     renderSetlist(searchInput ? searchInput.value : "");
@@ -634,8 +664,12 @@ function seekLocalPlayerSafely(player, targetSeconds) {
     }
 }
 
-// Detects if a local high-quality audio file exists for the given YouTube ID
-async function detectLocalAudio(youtubeId) {
+// Resuelve el audio local de un tema: biblioteca (media/<id>) o carpeta audio/ original
+async function detectLocalAudio(trackOrId) {
+    const track = (trackOrId && typeof trackOrId === 'object') ? trackOrId : { youtubeId: trackOrId };
+    const libId = window.djDecks ? window.djDecks.libIdFor(track) : (track.libraryId || null);
+    if (libId) return `media/${encodeURIComponent(libId)}`;
+    const youtubeId = track.youtubeId;
     if (!youtubeId) return null;
     const extensions = ['m4a', 'webm', 'mp3', 'ogg'];
     for (const ext of extensions) {
@@ -649,13 +683,100 @@ async function detectLocalAudio(youtubeId) {
             // Ignore error
         }
     }
-    return null; // Fallback to YouTube
+    return null; // Sin archivo local: el deck solo muestra el video, sin audio
+}
+
+// Tema cargado en cada deck
+const deckLoaded = { A: null, B: null };
+let transitionTimer = null;
+
+function playerFor(deckId) { return deckId === 'A' ? localPlayerA : localPlayerB; }
+function ytPlayerFor(deckId) { return deckId === 'A' ? playerA : playerB; }
+function deckModeOf(deckId) { return deckId === 'A' ? deckModeA : deckModeB; }
+function setDeckModeOf(deckId, mode) { if (deckId === 'A') deckModeA = mode; else deckModeB = mode; }
+function loadedSrcOf(deckId) { return deckId === 'A' ? loadedSrcA : loadedSrcB; }
+function setLoadedSrcOf(deckId, v) { if (deckId === 'A') loadedSrcA = v; else loadedSrcB = v; }
+function loadedYidOf(deckId) { return deckId === 'A' ? loadedYidA : loadedYidB; }
+function setLoadedYidOf(deckId, v) { if (deckId === 'A') loadedYidA = v; else loadedYidB = v; }
+const idleDeckId = () => (activeDeck === 'A' ? 'B' : 'A');
+
+// Segundo exacto de un compás según el beatgrid analizado (o el BPM del setlist)
+function trackBarSeconds(track, bar, deckId) {
+    if (!track) return 0;
+    if (window.djDecks) return window.djDecks.barTimeFor(track, bar, deckId);
+    return Math.max(0, ((bar || 1) - 1) * (240 / (parseFloat(track.bpm) || 120)));
+}
+
+function cancelScheduledTransition() {
+    if (transitionTimer) { clearTimeout(transitionTimer); transitionTimer = null; }
+}
+
+// Carga un tema en un deck (archivo local; si no hay, solo el video de YouTube sin audio)
+async function prepareDeck(deckId, track, seekSeconds, { play = false, forceSeek = false } = {}) {
+    const player = playerFor(deckId);
+    const yt = ytPlayerFor(deckId);
+    const frame = document.getElementById(deckId === 'A' ? 'deck-a-player' : 'deck-b-player');
+    deckLoaded[deckId] = track;
+    const url = await detectLocalAudio(track);
+    if (deckLoaded[deckId] !== track) return url; // se cargó otro tema mientras tanto
+
+    if (url) {
+        setDeckModeOf(deckId, 'local');
+        if (player) {
+            if (loadedSrcOf(deckId) !== url) {
+                player.src = url;
+                player.load();
+                setLoadedSrcOf(deckId, url);
+                setLoadedYidOf(deckId, null);
+                seekLocalPlayerSafely(player, seekSeconds);
+            } else if (forceSeek) {
+                if (player.readyState >= 1) player.currentTime = seekSeconds;
+                else seekLocalPlayerSafely(player, seekSeconds);
+            }
+            if (play) player.play().catch(err => console.warn('No se pudo reproducir:', err));
+        }
+        if (frame) frame.style.opacity = "0";
+    } else {
+        setDeckModeOf(deckId, 'youtube');
+        if (player && loadedSrcOf(deckId)) {
+            player.pause();
+            player.removeAttribute('src');
+            player.load();
+            setLoadedSrcOf(deckId, null);
+        }
+        if (yt && ytApiReady && track.youtubeId) {
+            if (loadedYidOf(deckId) !== track.youtubeId) {
+                yt.cueVideoById(track.youtubeId, seekSeconds);
+                setLoadedYidOf(deckId, track.youtubeId);
+            } else if (forceSeek) {
+                yt.seekTo(seekSeconds, true);
+            }
+            if (play) yt.playVideo();
+        }
+        if (frame) frame.style.opacity = "0.15";
+    }
+    return url;
+}
+
+function sourceBadge(url) {
+    return url ? '<span class="source-badge badge-local">LOCAL</span>'
+        : '<span class="source-badge badge-yt" title="No hay archivo local: solo se muestra el video, sin audio">SIN AUDIO</span>';
+}
+
+function updateDeckLabels(track, nextTrack, urlActive, urlNext) {
+    const idle = idleDeckId();
+    document.getElementById(activeDeck === 'A' ? "deck-a-title" : "deck-b-title").textContent = track.title;
+    document.getElementById(idle === 'A' ? "deck-a-title" : "deck-b-title").textContent = nextTrack.title;
+    document.getElementById("vis-active-label").innerHTML = `<i class="fa-solid fa-compact-disc fa-spin"></i> EN VIVO (DECK ${activeDeck}) ${urlActive === undefined ? '' : sourceBadge(urlActive)}`;
+    document.getElementById("vis-next-label").innerHTML = `<i class="fa-solid fa-forward-step"></i> PREPARADO (DECK ${idle}) ${urlNext === undefined ? '' : sourceBadge(urlNext)}`;
+    document.getElementById("vis-next-track-name").textContent = `Siguiente: ${nextTrack.title} (${nextTrack.bpm} BPM)`;
 }
 
 // Load Track to Player Deck
 async function loadTrack(index) {
     if (index < 0 || index >= setlist.length) return;
-    
+    if (!isTransitioning) cancelScheduledTransition();
+
     // Highlight track in list
     const oldActive = document.querySelector(".track-item.active");
     if (oldActive) oldActive.classList.remove("active");
@@ -677,185 +798,38 @@ async function loadTrack(index) {
 
     // Load theatrical notes
     document.getElementById("theatrical-content").textContent = track.intro;
-    
+
     // Load tabs structure
     renderTabs(track);
 
     // Load BPM & HUD Info
     document.getElementById("hud-bpm").innerHTML = `${track.bpm} <small>BPM</small>`;
-    
+
     // Populate Edit Fields
     const editEntry = document.getElementById("edit-entry");
     const editExit = document.getElementById("edit-exit");
     if (editEntry) editEntry.value = track.entryBar || "";
     if (editExit) editExit.value = track.exitBar || "";
-    
+
     const nextIndex = (index + 1) % setlist.length;
     const nextTrack = setlist[nextIndex];
+    const idle = idleDeckId();
 
     // Update deck titles instantly to prevent UI mismatch lag
-    if (activeDeck === 'A') {
-        document.getElementById("deck-a-title").textContent = track.title;
-        document.getElementById("deck-b-title").textContent = nextTrack.title;
-        document.getElementById("vis-active-label").textContent = "EN VIVO (DECK A)...";
-        document.getElementById("vis-next-label").textContent = "PREPARADO (DECK B)...";
-        document.getElementById("vis-next-track-name").textContent = `Siguiente: ${nextTrack.title} (${nextTrack.bpm} BPM)`;
-    } else {
-        document.getElementById("deck-b-title").textContent = track.title;
-        document.getElementById("deck-a-title").textContent = nextTrack.title;
-        document.getElementById("vis-active-label").textContent = "EN VIVO (DECK B)...";
-        document.getElementById("vis-next-label").textContent = "PREPARADO (DECK A)...";
-        document.getElementById("vis-next-track-name").textContent = `Siguiente: ${nextTrack.title} (${nextTrack.bpm} BPM)`;
+    updateDeckLabels(track, nextTrack);
+
+    // Deck activo: el tema actual (se posiciona en su compás de entrada si no está sonando)
+    const entryActive = trackBarSeconds(track, parseInt(track.entryBar) || 1, activeDeck);
+    const urlActive = await prepareDeck(activeDeck, track, entryActive, { play: isPlaying, forceSeek: !isPlaying });
+
+    // Deck en espera: el próximo tema (solo si no está sonando)
+    let urlNext = loadedSrcOf(idle);
+    const idlePlayer = playerFor(idle);
+    if (!(idlePlayer && !idlePlayer.paused && idlePlayer.src)) {
+        const entryNext = trackBarSeconds(nextTrack, parseInt(nextTrack.entryBar) || 1, idle);
+        urlNext = await prepareDeck(idle, nextTrack, entryNext, { forceSeek: true });
     }
-
-    // Detect if active track is local
-    const localUrlActive = await detectLocalAudio(track.youtubeId);
-    
-    // Detect if next track is local
-    const localUrlNext = await detectLocalAudio(nextTrack.youtubeId);
-    const nextEntrySeconds = Math.max(0, ((nextTrack.entryBar || 1) - 1) * (240 / (nextTrack.bpm || 120)));
-
-    if (activeDeck === 'A') {
-        document.getElementById("deck-a-title").textContent = track.title;
-        
-        const entrySecondsActive = Math.max(0, ((track.entryBar || 1) - 1) * (240 / (track.bpm || 120)));
-
-        // Setup Deck A
-        if (localUrlActive) {
-            deckModeA = 'local';
-            if (localPlayerA) {
-                if (loadedSrcA !== localUrlActive) {
-                    localPlayerA.src = localUrlActive;
-                    localPlayerA.load();
-                    loadedSrcA = localUrlActive;
-                    loadedYidA = null;
-                    seekLocalPlayerSafely(localPlayerA, entrySecondsActive);
-                } else if (!isPlaying) {
-                    seekLocalPlayerSafely(localPlayerA, entrySecondsActive);
-                }
-                if (isPlaying) localPlayerA.play();
-            }
-            // Hide YouTube player
-            document.getElementById("deck-a-player").style.opacity = "0";
-        } else {
-            deckModeA = 'youtube';
-            if (playerA && ytApiReady) {
-                if (loadedYidA !== track.youtubeId) {
-                    playerA.cueVideoById(track.youtubeId, entrySecondsActive);
-                    loadedYidA = track.youtubeId;
-                    loadedSrcA = null;
-                } else if (!isPlaying) {
-                    playerA.seekTo(entrySecondsActive, true);
-                }
-                if (isPlaying) playerA.playVideo();
-            }
-            // Show YouTube player (background)
-            document.getElementById("deck-a-player").style.opacity = "0.15";
-        }
-
-        // Setup Deck B (Queued next track)
-        document.getElementById("deck-b-title").textContent = nextTrack.title;
-        if (localUrlNext) {
-            deckModeB = 'local';
-            if (localPlayerB) {
-                if (loadedSrcB !== localUrlNext) {
-                    localPlayerB.src = localUrlNext;
-                    localPlayerB.load();
-                    loadedSrcB = localUrlNext;
-                    loadedYidB = null;
-                    seekLocalPlayerSafely(localPlayerB, nextEntrySeconds);
-                }
-            }
-            document.getElementById("deck-b-player").style.opacity = "0";
-        } else {
-            deckModeB = 'youtube';
-            if (playerB && ytApiReady) {
-                if (loadedYidB !== nextTrack.youtubeId) {
-                    playerB.cueVideoById(nextTrack.youtubeId, nextEntrySeconds);
-                    loadedYidB = nextTrack.youtubeId;
-                    loadedSrcB = null;
-                }
-            }
-            document.getElementById("deck-b-player").style.opacity = "0.15";
-        }
-
-        // Update visualizer labels & source badges
-        const sourceBadgeActive = localUrlActive ? '<span class="source-badge badge-local">LOCAL</span>' : '<span class="source-badge badge-yt">YT</span>';
-        const sourceBadgeNext = localUrlNext ? '<span class="source-badge badge-local">LOCAL</span>' : '<span class="source-badge badge-yt">YT</span>';
-
-        document.getElementById("vis-active-label").innerHTML = `<i class="fa-solid fa-compact-disc fa-spin"></i> EN VIVO (DECK A) ${sourceBadgeActive}`;
-        document.getElementById("vis-next-label").innerHTML = `<i class="fa-solid fa-forward-step"></i> PREPARADO (DECK B) ${sourceBadgeNext}`;
-        document.getElementById("vis-next-track-name").textContent = `Siguiente: ${nextTrack.title} (${nextTrack.bpm} BPM)`;
-    } else {
-        document.getElementById("deck-b-title").textContent = track.title;
-        
-        const entrySecondsActive = Math.max(0, ((track.entryBar || 1) - 1) * (240 / (track.bpm || 120)));
-
-        // Setup Deck B
-        if (localUrlActive) {
-            deckModeB = 'local';
-            if (localPlayerB) {
-                if (loadedSrcB !== localUrlActive) {
-                    localPlayerB.src = localUrlActive;
-                    localPlayerB.load();
-                    loadedSrcB = localUrlActive;
-                    loadedYidB = null;
-                    seekLocalPlayerSafely(localPlayerB, entrySecondsActive);
-                } else if (!isPlaying) {
-                    seekLocalPlayerSafely(localPlayerB, entrySecondsActive);
-                }
-                if (isPlaying) localPlayerB.play();
-            }
-            document.getElementById("deck-b-player").style.opacity = "0";
-        } else {
-            deckModeB = 'youtube';
-            if (playerB && ytApiReady) {
-                if (loadedYidB !== track.youtubeId) {
-                    playerB.cueVideoById(track.youtubeId, entrySecondsActive);
-                    loadedYidB = track.youtubeId;
-                    loadedSrcB = null;
-                } else if (!isPlaying) {
-                    playerB.seekTo(entrySecondsActive, true);
-                }
-                if (isPlaying) playerB.playVideo();
-            }
-            document.getElementById("deck-b-player").style.opacity = "0.15";
-        }
-
-        // Setup Deck A (Queued next track)
-        document.getElementById("deck-a-title").textContent = nextTrack.title;
-        if (localUrlNext) {
-            deckModeA = 'local';
-            if (localPlayerA) {
-                if (loadedSrcA !== localUrlNext) {
-                    localPlayerA.src = localUrlNext;
-                    localPlayerA.load();
-                    loadedSrcA = localUrlNext;
-                    loadedYidA = null;
-                    seekLocalPlayerSafely(localPlayerA, nextEntrySeconds);
-                }
-            }
-            document.getElementById("deck-a-player").style.opacity = "0";
-        } else {
-            deckModeA = 'youtube';
-            if (playerA && ytApiReady) {
-                if (loadedYidA !== nextTrack.youtubeId) {
-                    playerA.cueVideoById(nextTrack.youtubeId, nextEntrySeconds);
-                    loadedYidA = nextTrack.youtubeId;
-                    loadedSrcA = null;
-                }
-            }
-            document.getElementById("deck-a-player").style.opacity = "0.15";
-        }
-
-        // Update visualizer labels & source badges
-        const sourceBadgeActive = localUrlActive ? '<span class="source-badge badge-local">LOCAL</span>' : '<span class="source-badge badge-yt">YT</span>';
-        const sourceBadgeNext = localUrlNext ? '<span class="source-badge badge-local">LOCAL</span>' : '<span class="source-badge badge-yt">YT</span>';
-
-        document.getElementById("vis-active-label").innerHTML = `<i class="fa-solid fa-compact-disc fa-spin"></i> EN VIVO (DECK B) ${sourceBadgeActive}`;
-        document.getElementById("vis-next-label").innerHTML = `<i class="fa-solid fa-forward-step"></i> PREPARADO (DECK A) ${sourceBadgeNext}`;
-        document.getElementById("vis-next-track-name").textContent = `Siguiente: ${nextTrack.title} (${nextTrack.bpm} BPM)`;
-    }
+    updateDeckLabels(track, nextTrack, urlActive, urlNext);
 
     // Actualizar Tonalidad Mayor Relativa para improvisación en el bajo
     const relativeMajor = getRelativeMajor(track.key);
@@ -868,27 +842,47 @@ async function loadTrack(index) {
     updateShowFlowStatus();
 }
 
+// Recarga el deck en espera con el próximo tema del setlist (si no está sonando)
+async function refreshIdleDeck() {
+    if (!setlist.length || isTransitioning) return;
+    const idle = idleDeckId();
+    const p = playerFor(idle);
+    if (p && !p.paused && p.src) return;
+    const track = setlist[activeTrackIndex];
+    const next = setlist[(activeTrackIndex + 1) % setlist.length];
+    const url = await prepareDeck(idle, next, trackBarSeconds(next, parseInt(next.entryBar) || 1, idle), { forceSeek: true });
+    updateDeckLabels(track, next, loadedSrcOf(activeDeck), url);
+}
+
 // Manage Audio Volumes and Auto-mix Crossfader
 function updateDeckVolumes() {
-    let baseVolume = isBassModeActive ? 40 : 100; // Si el modo bajo está activo, bajamos la música para resaltar el bajo real
-    
-    // Calculate volumes based on Crossfader position
-    // 0 = Full Deck A, 100 = Full Deck B
-    let volA = Math.round(baseVolume * (1 - (crossfaderValue / 100)));
-    let volB = Math.round(baseVolume * (crossfaderValue / 100));
-
+    // YouTube queda solo como video de fondo: el audio sale siempre de los archivos locales
     if (ytApiReady) {
-        if (playerA && playerA.setVolume) playerA.setVolume(volA);
-        if (playerB && playerB.setVolume) playerB.setVolume(volB);
+        if (playerA && playerA.setVolume) playerA.setVolume(0);
+        if (playerB && playerB.setVolume) playerB.setVolume(0);
     }
 
-    // Apply native volume control for HTML5 audio
-    if (localPlayerA) localPlayerA.volume = volA / 100;
-    if (localPlayerB) localPlayerB.volume = volB / 100;
+    const engine = window.djEngine;
+    let gainA, gainB;
+    if (engine && engine.ready) {
+        engine.setCrossfader(crossfaderValue / 100);
+        // Modo bajo: atenúa la música para que se luzca el bajo en vivo
+        engine.setDuck(isBassModeActive ? 0.4 : 1);
+        [gainA, gainB] = engine.crossfaderGains();
+        gainA *= engine.deck('A') ? engine.deck('A').state.fader : 1;
+        gainB *= engine.deck('B') ? engine.deck('B').state.fader : 1;
+    } else {
+        // Antes del primer gesto del usuario el motor no existe todavía
+        const baseVolume = isBassModeActive ? 0.4 : 1;
+        gainA = 1 - (crossfaderValue / 100);
+        gainB = crossfaderValue / 100;
+        if (localPlayerA) localPlayerA.volume = gainA * baseVolume;
+        if (localPlayerB) localPlayerB.volume = gainB * baseVolume;
+    }
 
     // Update HUD visualizer volumes
-    document.getElementById("deck-a-vol-fill").style.width = `${(volA / baseVolume) * 100}%`;
-    document.getElementById("deck-b-vol-fill").style.width = `${(volB / baseVolume) * 100}%`;
+    document.getElementById("deck-a-vol-fill").style.width = `${Math.min(1, gainA) * 100}%`;
+    document.getElementById("deck-b-vol-fill").style.width = `${Math.min(1, gainB) * 100}%`;
 }
 
 // Start Tracking current time for scrolling tabs
@@ -930,10 +924,12 @@ function startProgressTracking() {
             // Update Show Flow status and elapsed timeline in real-time
             updateShowFlowStatus();
 
-            // Sincronizar fraseo de 32 compases (Estándar de Oro)
-            const bpm = setlist[activeTrackIndex] ? setlist[activeTrackIndex].bpm : 120;
-            const secondsPerBar = 240 / bpm;
-            const currentBar = Math.floor(currentTime / secondsPerBar) + 1;
+            // Sincronizar fraseo de 32 compases (Estándar de Oro) sobre el beatgrid analizado
+            const curTrack = setlist[activeTrackIndex];
+            const bpm = curTrack ? (parseFloat(curTrack.bpm) || 120) : 120;
+            const grid = window.djDecks ? window.djDecks.gridFor(curTrack, window.djDecks.D[activeDeck]) : { bar: 240 / bpm, offset: 0 };
+            const secondsPerBar = grid.bar;
+            const currentBar = Math.max(1, Math.floor((currentTime - grid.offset) / secondsPerBar) + 1);
             const phrasingBar = ((currentBar - 1) % 32) + 1;
             
             // Actualizar HUD de fraseo
@@ -947,9 +943,9 @@ function startProgressTracking() {
             // Loop 32 Bars logic (loops the current active 32-bar phrasing block)
             if (isLoop32Active) {
                 const loopDuration = 32 * secondsPerBar;
-                const currentBlockIndex = Math.floor(currentTime / loopDuration);
-                const blockStart = currentBlockIndex * loopDuration;
-                const blockEnd = (currentBlockIndex + 1) * loopDuration;
+                const currentBlockIndex = Math.max(0, Math.floor((currentTime - grid.offset) / loopDuration));
+                const blockStart = grid.offset + currentBlockIndex * loopDuration;
+                const blockEnd = blockStart + loopDuration;
 
                 // Loop back to blockStart if we reach the end of the current 32-bar phrasing block or the song ends
                 if (currentTime >= blockEnd - 0.8 || (duration > 0 && currentTime >= duration - 0.8)) {
@@ -986,110 +982,145 @@ function startProgressTracking() {
                 }
             }
 
-            // Check if AutoMix transition should trigger exactly 1 bar (4 beats) before exitBar (matching offline MP3 engine)
-            const cfDuration = 4 * (60 / bpm); // 1 compás exacto (4 tiempos)
-            const exitBarVal = (setlist[activeTrackIndex] && setlist[activeTrackIndex].exitBar) ? parseInt(setlist[activeTrackIndex].exitBar) : null;
-            const exitTimeSeconds = exitBarVal ? ((exitBarVal - 1) * secondsPerBar) : duration;
-            const targetExitTime = (exitTimeSeconds && exitTimeSeconds > cfDuration && exitTimeSeconds <= duration) ? exitTimeSeconds : duration;
+            // AutoMix: la mezcla arranca N compases antes del compás de salida (por defecto 1, como el export MP3)
+            const mixLen = getAutomixPrefs().bars * secondsPerBar;
+            const exitBarVal = (curTrack && curTrack.exitBar) ? parseInt(curTrack.exitBar) : null;
+            const exitTimeSeconds = exitBarVal ? trackBarSeconds(curTrack, exitBarVal, activeDeck) : duration;
+            const targetExitTime = (exitTimeSeconds && exitTimeSeconds > mixLen && exitTimeSeconds <= duration) ? exitTimeSeconds : duration;
+            const mixStart = targetExitTime - mixLen;
+            const deckLoop = window.djDecks && window.djDecks.D[activeDeck].loop;
 
-            if (isAutoMixEnabled && !isLoop32Active && (targetExitTime - currentTime <= cfDuration) && (targetExitTime - currentTime > 0)) {
-                startAutoCrossfadeTransition(cfDuration);
+            if (isAutoMixEnabled && !isLoop32Active && !deckLoop && !isTransitioning && !transitionTimer
+                && currentTime < targetExitTime && mixStart - currentTime <= 0.9) {
+                scheduleAutoTransition(mixStart);
             }
         }
     }, 500);
 }
 
-// Automated DJ crossfading transition between Deck A and Deck B (Exact 4 beats / 1 bar match with MP3)
+function getAutomixPrefs() {
+    if (window.djDecks) return window.djDecks.automixPrefs();
+    return { bars: 1, sync: false, bassSwap: false, tempoReturn: false };
+}
+
+// Programa la mezcla para que arranque justo en el compás calculado
+function scheduleAutoTransition(mixStart) {
+    const player = playerFor(activeDeck);
+    let delay = 0;
+    if (deckModeOf(activeDeck) === 'local' && player) {
+        delay = Math.max(0, (mixStart - player.currentTime) / (player.playbackRate || 1));
+    }
+    transitionTimer = setTimeout(() => {
+        transitionTimer = null;
+        if (!isAutoMixEnabled || !isPlaying || isTransitioning) return;
+        // Si el usuario volvió atrás en el tema, se reprograma en el próximo ciclo
+        if (deckModeOf(activeDeck) === 'local' && player && player.currentTime < mixStart - 0.12) return;
+        startAutoCrossfadeTransition();
+    }, delay * 1000);
+}
+
+// Mezcla automática entre decks: sincroniza tempo y fase, opcional intercambio de graves
 let isTransitioning = false;
-function startAutoCrossfadeTransition(customDuration = null) {
-    if (isTransitioning) return;
+function startAutoCrossfadeTransition() {
+    if (isTransitioning || !setlist.length) return;
+    cancelScheduledTransition();
     isTransitioning = true;
 
+    const prefs = getAutomixPrefs();
+    const decks = window.djDecks;
+    const engine = (window.djEngine && window.djEngine.ready) ? window.djEngine : null;
+    const fromDeck = activeDeck;
+    const toDeck = idleDeckId();
+    const fromPlayer = playerFor(fromDeck);
+    const toPlayer = playerFor(toDeck);
     const currentTrack = setlist[activeTrackIndex];
-    const bpm = currentTrack ? (currentTrack.bpm || 120) : 120;
-    const cfDuration = customDuration || (4 * (60 / bpm)); // 1 compás (4 beats) para transición suave exacta
-
     const nextIndex = (activeTrackIndex + 1) % setlist.length;
-    
-    document.getElementById("status-text").textContent = "MEZCLANDO TEMAS AUTOMÁTICAMENTE...";
+    const nextTrack = setlist[nextIndex];
+    const grid = decks ? decks.gridFor(currentTrack, decks.D[fromDeck]) : { bar: 240 / (parseFloat(currentTrack.bpm) || 120) };
+    const fromRate = (fromPlayer && deckModeOf(fromDeck) === 'local' && fromPlayer.playbackRate) || 1;
+    const mixSeconds = Math.max(0.5, prefs.bars * grid.bar / fromRate);
+    const bothLocal = deckModeOf(fromDeck) === 'local' && deckModeOf(toDeck) === 'local' && toPlayer && toPlayer.src;
+    const useSync = !!(prefs.sync && decks && bothLocal);
+    const useBassSwap = !!(prefs.bassSwap && engine && bothLocal && prefs.bars >= 2);
+
+    document.getElementById("status-text").textContent = `MEZCLANDO (${prefs.bars} COMPÁS${prefs.bars > 1 ? 'ES' : ''})...`;
 
     // ¡Mostrar anticipadamente la tablatura del PRÓXIMO TEMA apenas arranca el automix!
-    if (setlist[nextIndex]) {
-        renderTabs(setlist[nextIndex], true);
+    if (nextTrack) {
+        renderTabs(nextTrack, true);
         const sectionBadge = document.getElementById("current-section-badge");
-        if (sectionBadge) sectionBadge.textContent = `⚡ PREPARANDO PRÓXIMO: ${setlist[nextIndex].title}`;
+        if (sectionBadge) sectionBadge.textContent = `⚡ PREPARANDO PRÓXIMO: ${nextTrack.title}`;
     }
 
-    // Calcular entrada exacta del próximo tema (entryBar)
-    const nextTrack = setlist[nextIndex];
-    const nextBpm = nextTrack ? (nextTrack.bpm || 120) : 120;
-    const nextEntryBar = (nextTrack && nextTrack.entryBar) ? parseInt(nextTrack.entryBar) : 1;
-    const nextEntrySeconds = Math.max(0, (nextEntryBar - 1) * (240 / nextBpm));
+    // Entrada exacta del próximo tema (compás de entrada sobre su beatgrid)
+    const nextEntrySeconds = trackBarSeconds(nextTrack, parseInt(nextTrack.entryBar) || 1, toDeck);
 
-    // Start playing secondary deck en el punto exacto de entrada (entryBar)
-    if (activeDeck === 'A') {
-        if (deckModeB === 'local' && localPlayerB) {
-            seekLocalPlayerSafely(localPlayerB, nextEntrySeconds);
-            localPlayerB.play();
-        } else if (playerB && ytApiReady) {
-            playerB.seekTo(nextEntrySeconds, true);
-            if (playerB.playVideo) playerB.playVideo();
-        }
-        document.getElementById("hud-deck-b").classList.add("active-deck");
+    if (deckModeOf(toDeck) === 'local' && toPlayer && toPlayer.src) {
+        if (useSync) decks.matchTempo(toDeck, fromDeck);
+        if (useBassSwap) engine.deck(toDeck).toggleKill('low', true);
+        if (toPlayer.readyState >= 1) toPlayer.currentTime = nextEntrySeconds;
+        else seekLocalPlayerSafely(toPlayer, nextEntrySeconds);
+        toPlayer.play()
+            .then(() => {
+                // Alinea los compases apenas arranca (corrige la latencia de arranque del reproductor)
+                if (useSync) setTimeout(() => { if (isTransitioning) decks.alignPhase(toDeck, fromDeck, true); }, 120);
+            })
+            .catch(err => console.warn('No se pudo reproducir el tema entrante:', err));
+        // Corrección continua de fase mientras dura la mezcla
+        if (useSync) decks.setSync(toDeck, true);
     } else {
-        if (deckModeA === 'local' && localPlayerA) {
-            seekLocalPlayerSafely(localPlayerA, nextEntrySeconds);
-            localPlayerA.play();
-        } else if (playerA && ytApiReady) {
-            playerA.seekTo(nextEntrySeconds, true);
-            if (playerA.playVideo) playerA.playVideo();
+        const yt = ytPlayerFor(toDeck);
+        if (yt && ytApiReady) {
+            yt.seekTo(nextEntrySeconds, true);
+            if (yt.playVideo) yt.playVideo();
         }
-        document.getElementById("hud-deck-a").classList.add("active-deck");
     }
+    document.getElementById(toDeck === 'A' ? "hud-deck-a" : "hud-deck-b").classList.add("active-deck");
 
-    // Smoothly slide crossfader from current to target over cfDuration seconds
-    let targetFader = activeDeck === 'A' ? 100 : 0;
-    const totalSteps = 30;
-    const intervalMs = Math.max(20, Math.round((cfDuration * 1000) / totalSteps));
-    let step = (targetFader - crossfaderValue) / totalSteps;
-    let count = 0;
-
-    let faderInterval = setInterval(() => {
-        crossfaderValue += step;
-        if (crossfaderValue > 100) crossfaderValue = 100;
-        if (crossfaderValue < 0) crossfaderValue = 0;
+    // Crossfader de un extremo al otro durante la mezcla (con temporizador: sigue aunque la pestaña quede de fondo)
+    const startFader = crossfaderValue;
+    const targetFader = fromDeck === 'A' ? 100 : 0;
+    const t0 = performance.now();
+    let swapped = false;
+    const faderInterval = setInterval(() => {
+        const k = Math.min(1, (performance.now() - t0) / (mixSeconds * 1000));
+        crossfaderValue = startFader + (targetFader - startFader) * k;
         document.getElementById("crossfader").value = crossfaderValue;
         updateDeckVolumes();
-        count++;
-
-        if (count >= totalSteps) {
-            clearInterval(faderInterval);
-            crossfaderValue = targetFader;
-            document.getElementById("crossfader").value = crossfaderValue;
-            updateDeckVolumes();
-            
-            // Finish Transition
-            if (activeDeck === 'A') {
-                if (localPlayerA) localPlayerA.pause();
-                if (playerA && playerA.pauseVideo && ytApiReady) playerA.pauseVideo();
-                document.getElementById("hud-deck-a").classList.remove("active-deck");
-                activeDeck = 'B';
-            } else {
-                if (localPlayerB) localPlayerB.pause();
-                if (playerB && playerB.pauseVideo && ytApiReady) playerB.pauseVideo();
-                document.getElementById("hud-deck-b").classList.remove("active-deck");
-                activeDeck = 'A';
-            }
-            
-            activeTrackIndex = nextIndex;
-            
-            // Preload next queued tracks without jumping the active player
-            loadTrack(activeTrackIndex);
-            
-            isTransitioning = false;
-            document.getElementById("status-text").textContent = `DECK ${activeDeck} ACTIVO`;
+        if (useBassSwap && !swapped && k >= 0.5) {
+            swapped = true;
+            engine.deck(toDeck).toggleKill('low', false);
+            engine.deck(fromDeck).toggleKill('low', true);
         }
-    }, intervalMs);
+        if (k < 1) return;
+
+        clearInterval(faderInterval);
+        crossfaderValue = targetFader;
+        document.getElementById("crossfader").value = crossfaderValue;
+        updateDeckVolumes();
+
+        // Fin de la mezcla
+        if (fromPlayer) fromPlayer.pause();
+        const ytFrom = ytPlayerFor(fromDeck);
+        if (ytFrom && ytFrom.pauseVideo && ytApiReady) ytFrom.pauseVideo();
+        document.getElementById(fromDeck === 'A' ? "hud-deck-a" : "hud-deck-b").classList.remove("active-deck");
+        if (useBassSwap) {
+            engine.deck(fromDeck).toggleKill('low', false);
+            if (!swapped) engine.deck(toDeck).toggleKill('low', false);
+        }
+        if (useSync) {
+            decks.setSync(toDeck, false);
+            // Volver de a poco al tempo original del tema (16 compases)
+            if (prefs.tempoReturn) decks.glideToNative(toDeck, 16 * decks.deckGrid(toDeck).bar);
+        }
+
+        activeDeck = toDeck;
+        activeTrackIndex = nextIndex;
+        isTransitioning = false;
+        // Prepara el próximo tema en el deck que se liberó, sin tocar el que suena
+        loadTrack(activeTrackIndex);
+        document.getElementById("status-text").textContent = `DECK ${activeDeck} ACTIVO`;
+    }, 25);
 }
 
 // Trigger next track immediately or initiate automated crossfade
@@ -1234,6 +1265,7 @@ function syncTabsScroll(currentTime) {
 
 // Toggle Play/Pause Master Player State
 function togglePlayPause() {
+    ensureAudioEngine();
     isPlaying = !isPlaying;
     const playBtn = document.getElementById("btn-play-pause");
 
@@ -1255,6 +1287,7 @@ function togglePlayPause() {
         playBtn.innerHTML = '<i class="fa-solid fa-play"></i> PLAY';
         playBtn.classList.remove("playing");
         
+        cancelScheduledTransition();
         // Pause both local players
         if (localPlayerA) localPlayerA.pause();
         if (localPlayerB) localPlayerB.pause();
@@ -1334,10 +1367,14 @@ function drawVisualizer() {
  
     // Draw active spectrum bars
     const barWidthActive = (canvasActive.width / 64) - 2;
+    const realSpectrum = (window.djEngine && window.djEngine.ready) ? window.djEngine.getSpectrum(realSpectrumBuf) : null;
     for (let i = 0; i < 64; i++) {
         const x = i * (barWidthActive + 2);
         let targetHeight = 1; // Flat line of 1px when paused
-        if (isPlaying) {
+        if (isPlaying && realSpectrum) {
+            // Espectro real del master (motor de audio)
+            targetHeight = 1 + realSpectrum[i] * (canvasActive.height - 12);
+        } else if (isPlaying) {
             targetHeight = 4 + Math.sin(i * 0.2 + now * 0.003) * 16;
             targetHeight += Math.random() * 12;
             if (i < 10) targetHeight *= (1.6 + beatPulseActive * 1.8);
@@ -2250,11 +2287,12 @@ function parseCSVToSetlist(csvText, isManual = true) {
             const artist = cells[1] || "Artista Desconocido";
             let layer = cells[2] || "Textura";
             const energy = parseInt(cells[3]) || 3;
-            const bpm = parseInt(cells[4]) || 124;
+            const bpm = parseFloat(cells[4]) || 124;
             const key = cells[5] || "Gm";
             const entryBar = parseInt(cells[6]) || 1;
             let exitBar = parseInt(cells[7]) || 64;
             let intro = cells[8] || "Base e introducción teatral cargada desde la planilla.";
+            const libraryId = cells[9] || null;
 
             let youtubeId = null;
             const lowerTitle = title.toLowerCase();
@@ -2299,6 +2337,7 @@ function parseCSVToSetlist(csvText, isManual = true) {
                 entryBar,
                 exitBar,
                 youtubeId,
+                libraryId,
                 duration: "5:00",
                 durationSeconds: 300,
                 intro,
@@ -2460,6 +2499,12 @@ function handleMIDIMessage(event) {
     const data1 = data[1];
     const data2 = data[2];
 
+    // Asignaciones aprendidas (MIDI LEARN) tienen prioridad sobre el mapeo fijo del WeGO
+    if (window.djMidi && window.djMidi.handle(data)) {
+        triggerMidiFlash();
+        return;
+    }
+
     // Log en consola de aprendizaje MIDI (MIDI Learn)
     console.log(`[MIDI WeGO] Status: ${status} (Canal ${status & 0xF}), Nota/CC: ${data1}, Valor: ${data2}`);
     triggerMidiFlash();
@@ -2479,20 +2524,11 @@ function handleMIDIMessage(event) {
     // 2. BOTONES DE PLAY/PAUSE FÍSICOS (Botonera izquierda/derecha)
     // Play/Pause del Deck A suele ser la Nota 11 en Canal 1 (status 144)
     // Play/Pause del Deck B suele ser la Nota 11 en Canal 2 (status 145)
-    if (status === 144 && data1 === 11 && data2 > 0) { // Deck A Play/Pause
-        if (activeDeck !== 'A') {
-            activeDeck = 'A';
-            loadTrack(activeTrackIndex);
-        }
-        togglePlayPause();
-        return;
-    }
-    if (status === 145 && data1 === 11 && data2 > 0) { // Deck B Play/Pause
-        if (activeDeck !== 'B') {
-            activeDeck = 'B';
-            loadTrack(activeTrackIndex);
-        }
-        togglePlayPause();
+    if ((status === 144 || status === 145) && data1 === 11 && data2 > 0) { // Play/Pause de cada deck
+        const deckId = status === 144 ? 'A' : 'B';
+        const p = playerFor(deckId);
+        const playingNow = deckId === activeDeck ? isPlaying : !!(p && !p.paused);
+        setDeckPlaying(deckId, !playingNow);
         return;
     }
 
@@ -2500,15 +2536,17 @@ function handleMIDIMessage(event) {
     // Deck A Fader: CC 19 en Canal 1 (status 176)
     // Deck B Fader: CC 19 en Canal 2 (status 177)
     if (status === 176 && data1 === 19) {
-        if (localPlayerA) localPlayerA.volume = data2 / 127;
-        if (playerA && playerA.setVolume && ytApiReady) playerA.setVolume(Math.round((data2 / 127) * 100));
-        document.getElementById("deck-a-vol-fill").style.width = `${(data2 / 127) * 100}%`;
+        const engine = ensureAudioEngine();
+        if (engine && engine.deck('A')) engine.deck('A').setFader(data2 / 127);
+        else if (localPlayerA) localPlayerA.volume = data2 / 127;
+        updateDeckVolumes();
         return;
     }
     if (status === 177 && data1 === 19) {
-        if (localPlayerB) localPlayerB.volume = data2 / 127;
-        if (playerB && playerB.setVolume && ytApiReady) playerB.setVolume(Math.round((data2 / 127) * 100));
-        document.getElementById("deck-b-vol-fill").style.width = `${(data2 / 127) * 100}%`;
+        const engine = ensureAudioEngine();
+        if (engine && engine.deck('B')) engine.deck('B').setFader(data2 / 127);
+        else if (localPlayerB) localPlayerB.volume = data2 / 127;
+        updateDeckVolumes();
         return;
     }
 
@@ -2849,6 +2887,7 @@ function reorganizeShowBlocks(direction) {
         
         renderSetlist();
         
+        refreshIdleDeck();
         const newAnimalsIdx = setlist.findIndex(t => t.title.toLowerCase().includes("animals") || t.id.toLowerCase().includes("animals"));
         const message = direction === 'advance' 
             ? `EXPLOSIÓN ADELANTADA AL TEMA ${newAnimalsIdx + 1}` 
@@ -3524,3 +3563,187 @@ function drawDancingHologram(ctx, canvas, color, now, beatPulse, bpm) {
 
     ctx.restore();
 }
+
+
+// =============================================================================
+// Integración con decks, biblioteca y MIDI (deck-ui.js, library-ui.js)
+// =============================================================================
+
+// Play/pausa de un deck puntual (el otro deck no se toca)
+function setDeckPlaying(deckId, play) {
+    ensureAudioEngine();
+    if (deckId === activeDeck) {
+        if (play === isPlaying) return;
+        if (play) { togglePlayPause(); return; }
+        isPlaying = false;
+        cancelScheduledTransition();
+        const playBtn = document.getElementById("btn-play-pause");
+        playBtn.innerHTML = '<i class="fa-solid fa-play"></i> PLAY';
+        playBtn.classList.remove("playing");
+        const p = playerFor(deckId);
+        if (p) p.pause();
+        const yt = ytPlayerFor(deckId);
+        if (yt && yt.pauseVideo && ytApiReady) yt.pauseVideo();
+        if (trackingInterval) clearInterval(trackingInterval);
+        document.getElementById("status-text").textContent = `DECK ${deckId} EN PAUSA`;
+        return;
+    }
+    const p = playerFor(deckId);
+    if (!p || !p.src) return;
+    if (play) p.play().catch(err => console.warn('No se pudo reproducir:', err));
+    else p.pause();
+}
+
+// El deck en espera pasa a ser el activo (mezcla manual: quedó sonando solo)
+function promoteDeck(deckId) {
+    if (deckId === activeDeck || isTransitioning || !setlist.length) return;
+    const idx = setlist.indexOf(deckLoaded[deckId]);
+    activeDeck = deckId;
+    activeTrackIndex = idx >= 0 ? idx : (activeTrackIndex + 1) % setlist.length;
+    isPlaying = true;
+    const playBtn = document.getElementById("btn-play-pause");
+    playBtn.innerHTML = '<i class="fa-solid fa-pause"></i> PAUSE';
+    playBtn.classList.add("playing");
+    document.getElementById("hud-deck-a").classList.toggle("active-deck", deckId === 'A');
+    document.getElementById("hud-deck-b").classList.toggle("active-deck", deckId === 'B');
+    startProgressTracking();
+    loadTrack(activeTrackIndex);
+    document.getElementById("status-text").textContent = `DECK ${deckId} ACTIVO`;
+}
+
+function formatClock(sec) {
+    if (!sec) return "5:00";
+    return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+}
+
+function csvKeyFromLibrary(lib) {
+    if (lib.key && lib.camelot) return `${lib.key} (${lib.camelot.replace('A', 'm').replace('B', 'd')})`;
+    return lib.key || "Am (8m)";
+}
+
+// Convierte un tema de la biblioteca en un tema del setlist (mismo formato que el CSV)
+function libraryToSetlistItem(lib) {
+    const bpm = lib.bpm ? Math.round(lib.bpm * 100) / 100 : 124;
+    const key = csvKeyFromLibrary(lib);
+    const layer = lib.layer || "Textura";
+    const entryBar = lib.entryBar || 1;
+    const exitBar = lib.exitBar || 64;
+    const lowerTitle = (lib.title || "").toLowerCase();
+    let tabs = null;
+    for (const k in BASS_TABS_DATABASE) {
+        if (lowerTitle.includes(k)) { tabs = BASS_TABS_DATABASE[k]; break; }
+    }
+    if (!tabs) tabs = generateDynamicTabs(key, layer, entryBar, bpm);
+    return {
+        id: `lib-${lib.id}-${Math.random().toString(36).slice(2, 7)}`,
+        title: lib.title || lib.filename || "Sin título",
+        artist: lib.artist || "Artista Desconocido",
+        bpm, layer, energy: lib.energy || 3, key, entryBar, exitBar,
+        youtubeId: lib.youtubeId || null,
+        libraryId: lib.id,
+        duration: formatClock(lib.duration),
+        durationSeconds: lib.duration || 300,
+        intro: lib.notes || "Tema agregado desde la biblioteca.",
+        tabs,
+        originalIndex: setlist.length
+    };
+}
+
+function refreshSetlistView() {
+    const searchInput = document.getElementById("search-tracks-input");
+    renderSetlist(searchInput ? searchInput.value : "");
+    if (window.djLibrary) window.djLibrary.refresh();
+}
+
+// Coloca un tema en un deck: en el deck libre pasa a ser el próximo; en el activo (parado), el actual
+function placeOnDeck(item, deckId, existingIndex) {
+    if (isTransitioning) return { ok: false, msg: "Esperá a que termine la mezcla automática" };
+    const idle = idleDeckId();
+    const activePlayer = playerFor(activeDeck);
+    const activeBusy = isPlaying || (activePlayer && !activePlayer.paused);
+    const target = deckId || (activeBusy ? idle : activeDeck);
+    const p = playerFor(target);
+    if ((target === activeDeck && activeBusy) || (p && !p.paused && p.src)) {
+        return { ok: false, msg: `El deck ${target} está sonando: cargalo en el otro deck` };
+    }
+    ensureAudioEngine();
+    if (existingIndex !== undefined && existingIndex >= 0) {
+        if (target === activeDeck) { loadTrack(existingIndex); return { ok: true, msg: `"${item.title}" en el deck ${target}` }; }
+        setlist.splice(existingIndex, 1);
+        if (existingIndex < activeTrackIndex) activeTrackIndex--;
+    }
+    if (target === activeDeck) {
+        setlist.splice(activeTrackIndex, 0, item);
+        refreshSetlistView();
+        loadTrack(activeTrackIndex);
+    } else {
+        setlist.splice(activeTrackIndex + 1, 0, item);
+        refreshSetlistView();
+        refreshIdleDeck();
+    }
+    return { ok: true, msg: `"${item.title}" cargado en el deck ${target}` };
+}
+
+window.updateDeckVolumes = updateDeckVolumes;
+window.djApp = {
+    state: () => ({ activeDeck, isPlaying, isTransitioning, activeTrackIndex }),
+    deckTrack: id => window.getDeckTrack(id),
+    getSetlist: () => setlist,
+    setDeckPlaying,
+    promoteDeck,
+    refreshSetlist: refreshSetlistView,
+    loadLibraryTrack: (lib, deckId) => placeOnDeck(libraryToSetlistItem(lib), deckId),
+    loadSetlistIndexTo: (index, deckId) => setlist[index] ? placeOnDeck(setlist[index], deckId, index) : { ok: false, msg: "Tema inexistente" },
+    addToSetlist(lib, mode) {
+        const item = libraryToSetlistItem(lib);
+        if (mode === 'next' && setlist.length) {
+            setlist.splice(activeTrackIndex + 1, 0, item);
+            refreshSetlistView();
+            refreshIdleDeck();
+        } else {
+            setlist.push(item);
+            refreshSetlistView();
+            if (setlist.length === 1) loadTrack(0);
+        }
+    },
+    replaceSetlist(libTracks) {
+        const items = libTracks.map(libraryToSetlistItem);
+        items.forEach((it, i) => { it.originalIndex = i; });
+        const current = setlist[activeTrackIndex];
+        const playingNow = isPlaying && current;
+        setlist = playingNow ? [current, ...items] : items;
+        activeTrackIndex = 0;
+        refreshSetlistView();
+        if (playingNow) refreshIdleDeck(); else if (setlist.length) loadTrack(0);
+    },
+    // Reordena lo que queda después del tema actual (ids de los temas del setlist)
+    reorderRemaining(ids) {
+        const head = setlist.slice(0, activeTrackIndex + 1);
+        const rest = setlist.slice(activeTrackIndex + 1);
+        const byId = new Map(rest.map(t => [t.id, t]));
+        const ordered = ids.map(id => byId.get(id)).filter(Boolean);
+        const leftovers = rest.filter(t => !ordered.includes(t));
+        setlist = head.concat(ordered, leftovers);
+        refreshSetlistView();
+        refreshIdleDeck();
+    },
+    applyAnalysisToSetlist() {
+        let n = 0;
+        setlist.forEach(item => {
+            const libId = window.djDecks ? window.djDecks.libIdFor(item) : null;
+            const lib = libId && window.djLibrary ? window.djLibrary.get(libId) : null;
+            if (!lib || !lib.analyzed) return;
+            item.bpm = Math.round(lib.bpm * 100) / 100;
+            item.key = csvKeyFromLibrary(lib);
+            item.libraryId = lib.id;
+            n++;
+        });
+        refreshSetlistView();
+        return n;
+    },
+    onLibraryLoaded() {
+        // Con la biblioteca cargada, los decks ya pueden enlazar su análisis
+        if (window.djDecks) ['A', 'B'].forEach(id => { const p = playerFor(id); if (p && p.src) window.djDecks.refresh(id); });
+        refreshIdleDeck();
+    }
+};

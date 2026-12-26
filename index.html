@@ -49,6 +49,12 @@
                 <span class="logo-accent"><i class="fa-solid fa-guitar"></i> DJ</span> PALOOZA
             </div>
             <div class="system-status">
+                <button type="button" id="btn-library-toggle" class="mixer-toggle-btn" title="Biblioteca, playlists y armado de sets (tecla L)">
+                    <i class="fa-solid fa-database"></i> BIBLIOTECA
+                </button>
+                <button type="button" id="btn-mixer-toggle" class="mixer-toggle-btn" title="Mostrar u ocultar la consola: decks y mixer (tecla M)">
+                    <i class="fa-solid fa-sliders"></i> CONSOLA
+                </button>
                 <div class="midi-status-badge" id="midi-status" title="Estado de tu Pioneer DDJ-WeGO USB">
                     <i class="fa-solid fa-plug"></i> MIDI DESCONECTADO
                 </div>
@@ -245,10 +251,18 @@
             </section>
 
         </main>
+
+        <!-- Mixer: motor de audio propio (audio-engine.js + mixer-ui.js) -->
+        <section id="mixer-panel" class="mixer-panel glass" aria-label="Mixer"></section>
     </div>
 
     <!-- YouTube API loader -->
     <script src="https://www.youtube.com/iframe_api"></script>
+    <script src="audio-engine.js"></script>
+    <script src="midi-learn.js"></script>
+    <script src="mixer-ui.js"></script>
+    <script src="deck-ui.js"></script>
+    <script src="library-ui.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

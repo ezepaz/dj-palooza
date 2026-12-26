@@ -1,0 +1,739 @@
+// =============================================================================
+// DJ PALOOZA — Biblioteca
+// Colección escaneada por el servidor, setlist del show y playlists.
+// Tabla ordenable y filtrable, compatibilidad armónica con el deck que suena,
+// carga a decks y armado de sets con la lógica de dj-palooza (set_builder.py).
+// =============================================================================
+
+(function () {
+    'use strict';
+
+    const state = {
+        tracks: [], byId: new Map(), playlists: [],
+        view: { type: 'collection' },       // collection | setlist | playlist(id)
+        search: '', sortKey: null, sortDir: 1,
+        filters: { compat: false, bpmMin: '', bpmMax: '', energy: '', layer: '' },
+        selected: new Set(), lastClicked: null,
+        analysis: null, open: false, lastResult: null
+    };
+    const LAYERS = ['', 'Textura', 'Cimiento', 'Puente'];
+    // Camelot -> nombre de tonalidad (para correcciones manuales)
+    const CAMELOT_NAMES = {
+        '1A': 'G#m', '2A': 'D#m', '3A': 'A#m', '4A': 'Fm', '5A': 'Cm', '6A': 'Gm', '7A': 'Dm', '8A': 'Am', '9A': 'Em', '10A': 'Bm', '11A': 'F#m', '12A': 'C#m',
+        '1B': 'B', '2B': 'F#', '3B': 'C#', '4B': 'G#', '5B': 'D#', '6B': 'A#', '7B': 'F', '8B': 'C', '9B': 'G', '10B': 'D', '11B': 'A', '12B': 'E'
+    };
+    const $ = sel => document.querySelector(sel);
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const app = () => window.djApp || {};
+
+    // -------------------------------------------------------------------------
+    // Datos
+    // -------------------------------------------------------------------------
+    async function api(path, body) {
+        const opts = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+        const res = await fetch(path, opts);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+        return data;
+    }
+
+    async function loadLibrary() {
+        try {
+            const data = await api('api/library');
+            const prev = state.byId;
+            state.tracks = data.tracks || [];
+            state.byId = new Map(state.tracks.map(t => [t.id, t]));
+            state.musicDirs = data.musicDirs || [];
+            // Temas recién analizados: refrescar decks que los tengan cargados
+            state.tracks.forEach(t => {
+                const old = prev.get(t.id);
+                if (old && !old.analyzed && t.analyzed && window.djDecks) window.djDecks.invalidate(t.id);
+            });
+            if (app().onLibraryLoaded) app().onLibraryLoaded();
+        } catch (e) {
+            console.warn('Biblioteca no disponible (¿server.py actualizado?):', e.message);
+        }
+        render();
+    }
+
+    async function loadPlaylists() {
+        try { state.playlists = (await api('api/playlists')).playlists || []; } catch (e) { state.playlists = []; }
+        renderSidebar();
+    }
+
+    async function pollAnalysis() {
+        try {
+            const s = await api('api/analyze/status');
+            const wasRunning = state.analysis && state.analysis.running;
+            state.analysis = s;
+            renderAnalysisStatus();
+            if (s.running) {
+                if (!pollAnalysis.n || ++pollAnalysis.n % 4 === 0) loadLibrary();
+                pollAnalysis.n = pollAnalysis.n || 1;
+                setTimeout(pollAnalysis, 2500);
+            } else if (wasRunning) {
+                loadLibrary();
+            }
+        } catch (e) { /* servidor viejo */ }
+    }
+
+    // -------------------------------------------------------------------------
+    // Utilidades musicales
+    // -------------------------------------------------------------------------
+    function camelotOf(x) {
+        if (!x) return null;
+        const v = x.camelot || x.key || '';
+        const m = /(\d{1,2})\s*([ABabmMdD])/.exec(v);
+        if (!m) return null;
+        const letter = /[aAmM]/.test(m[2]) ? 'A' : 'B';
+        return { n: parseInt(m[1]), l: letter, txt: `${parseInt(m[1])}${letter}` };
+    }
+    function harmonicDistance(a, b) {
+        const ca = camelotOf(a), cb = camelotOf(b);
+        if (!ca || !cb) return null;
+        const step = Math.min((ca.n - cb.n + 12) % 12, (cb.n - ca.n + 12) % 12);
+        if (ca.l === cb.l) return step <= 2 ? step : 3 + step;
+        return step === 0 ? 1 : 3 + step;
+    }
+    function setlistLayer(libId) {
+        const sl = app().getSetlist ? app().getSetlist() : [];
+        const item = sl.find(s => (s.libraryId || s.youtubeId) === libId);
+        return item ? item.layer : '';
+    }
+    const layerOf = t => t.layer || setlistLayer(t.id) || '';
+    const fmtDur = s => (s ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '');
+
+    // Tema de referencia para la compatibilidad: el que suena en el deck activo
+    function referenceTrack() {
+        const st = app().state ? app().state() : null;
+        if (!st || !window.getDeckTrack) return null;
+        const tr = window.getDeckTrack(st.activeDeck);
+        if (!tr) return null;
+        const libId = window.djDecks ? window.djDecks.libIdFor(tr) : null;
+        const lib = libId ? state.byId.get(libId) : null;
+        const ed = window.djEngine && window.djEngine.ready && window.djEngine.deck(st.activeDeck);
+        const rate = ed ? ed.getRate() : 1;
+        return {
+            title: tr.title, camelot: (lib && lib.camelot) || tr.key,
+            bpm: ((lib && lib.bpm) || parseFloat(tr.bpm) || 0) * rate
+        };
+    }
+
+    function compat(t, ref) {
+        if (!ref || !ref.bpm) return null;
+        const bpm = parseFloat(t.bpm);
+        const hd = harmonicDistance(t, ref);
+        const bpmOk = bpm && (Math.abs(bpm - ref.bpm) / ref.bpm <= 0.06 || Math.abs(bpm * 2 - ref.bpm) / ref.bpm <= 0.06 || Math.abs(bpm / 2 - ref.bpm) / ref.bpm <= 0.06);
+        if (hd !== null && hd <= 1 && bpmOk) return 'good';
+        if ((hd !== null && hd <= 2 && bpmOk) || (hd !== null && hd <= 1)) return 'ok';
+        return bpmOk ? 'tempo' : null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Filas según la vista
+    // -------------------------------------------------------------------------
+    function rowsForView() {
+        const v = state.view;
+        if (v.type === 'setlist') {
+            const sl = app().getSetlist ? app().getSetlist() : [];
+            return sl.map((s, i) => {
+                const libId = window.djDecks ? window.djDecks.libIdFor(s) : null;
+                const lib = libId ? state.byId.get(libId) : null;
+                return {
+                    key: s.id, pos: i + 1, lib, set: s,
+                    title: s.title, artist: s.artist,
+                    bpm: lib && lib.bpm ? lib.bpm : parseFloat(s.bpm),
+                    camelot: (lib && lib.camelot) || (camelotOf(s) || {}).txt || '',
+                    energy: s.energy, layer: s.layer, duration: lib ? lib.duration : null,
+                    ext: lib ? lib.ext : (s.youtubeId ? 'yt' : ''), analyzed: lib ? lib.analyzed : false,
+                    playable: !!lib
+                };
+            });
+        }
+        let list = state.tracks;
+        if (v.type === 'playlist') {
+            const pl = state.playlists.find(p => p.id === v.id);
+            list = pl ? pl.trackIds.map(id => state.byId.get(id)).filter(Boolean) : [];
+        }
+        return list.map((t, i) => ({
+            key: v.type === 'playlist' ? `${t.id}#${i}` : t.id, pos: i + 1, lib: t, set: null,
+            title: t.title, artist: t.artist, bpm: t.bpm, camelot: t.camelot || '',
+            energy: t.energy, layer: layerOf(t), duration: t.duration, ext: t.ext,
+            analyzed: t.analyzed, playable: true
+        }));
+    }
+
+    function filteredRows() {
+        const ref = referenceTrack();
+        const f = state.filters;
+        const q = state.search.trim().toLowerCase();
+        let rows = rowsForView().map(r => Object.assign(r, { compat: compat(r, ref) }));
+        rows = rows.filter(r => {
+            if (q && !(`${r.title} ${r.artist} ${r.camelot} ${r.layer}`.toLowerCase().includes(q))) return false;
+            if (f.compat && !(r.compat === 'good' || r.compat === 'ok')) return false;
+            if (f.bpmMin && !(r.bpm >= parseFloat(f.bpmMin))) return false;
+            if (f.bpmMax && !(r.bpm <= parseFloat(f.bpmMax))) return false;
+            if (f.energy && String(r.energy) !== f.energy) return false;
+            if (f.layer && (r.layer || '').toLowerCase() !== f.layer.toLowerCase()) return false;
+            return true;
+        });
+        if (state.sortKey) {
+            const k = state.sortKey, dir = state.sortDir;
+            const val = r => k === 'compat' ? ({ good: 0, ok: 1, tempo: 2 }[r.compat] ?? 3)
+                : k === 'camelot' ? (camelotOf(r) ? camelotOf(r).n * 2 + (camelotOf(r).l === 'B' ? 1 : 0) : 99)
+                : r[k];
+            rows.sort((a, b) => {
+                const x = val(a), y = val(b);
+                if (x == null || x === '') return 1;
+                if (y == null || y === '') return -1;
+                return (typeof x === 'string' ? x.localeCompare(y, 'es', { sensitivity: 'base' }) : x - y) * dir;
+            });
+        }
+        return rows;
+    }
+
+    // -------------------------------------------------------------------------
+    // Render
+    // -------------------------------------------------------------------------
+    function build() {
+        const host = document.createElement('section');
+        host.id = 'library-view';
+        host.className = 'lib-view glass';
+        host.innerHTML = `
+            <aside class="lib-sidebar">
+                <div class="lib-side-title"><i class="fa-solid fa-database"></i> BIBLIOTECA</div>
+                <div id="lib-side-list"></div>
+                <div class="lib-side-foot">
+                    <div id="lib-analysis-status" class="lib-analysis"></div>
+                    <button type="button" class="mx-btn" id="lib-scan" title="Buscar temas nuevos en las carpetas de música"><i class="fa-solid fa-rotate"></i> Re-escanear</button>
+                    <button type="button" class="mx-btn" id="lib-analyze-all" title="Analizar los temas pendientes"><i class="fa-solid fa-wave-square"></i> Analizar pendientes</button>
+                    <div class="lib-dirs" id="lib-dirs"></div>
+                </div>
+            </aside>
+            <div class="lib-main">
+                <div class="lib-toolbar">
+                    <div class="lib-search"><i class="fa-solid fa-magnifying-glass"></i><input id="lib-search" type="text" placeholder="Buscar título, artista, tonalidad o tipo…"></div>
+                    <button type="button" class="mx-btn" id="lib-f-compat" title="Solo temas compatibles (tono ±1 y tempo ±6 %) con el deck que está sonando"><i class="fa-solid fa-circle-nodes"></i> COMPATIBLES</button>
+                    <label class="lib-f">BPM <input id="lib-f-bpm-min" type="number" min="40" max="220" placeholder="mín"> – <input id="lib-f-bpm-max" type="number" min="40" max="220" placeholder="máx"></label>
+                    <label class="lib-f">E <select id="lib-f-energy"><option value="">todas</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+                    <label class="lib-f">TIPO <select id="lib-f-layer"><option value="">todos</option><option>Textura</option><option>Cimiento</option><option>Puente</option></select></label>
+                    <span class="lib-grow"></span>
+                    <button type="button" class="mx-btn lib-close" id="lib-close" title="Cerrar biblioteca (L o Esc)"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="lib-actions" id="lib-actions"></div>
+                <div class="lib-table-wrap"><table class="lib-table"><thead id="lib-thead"></thead><tbody id="lib-tbody"></tbody></table></div>
+                <div class="lib-statusbar" id="lib-statusbar"></div>
+            </div>`;
+        const workspace = document.querySelector('.app-workspace');
+        workspace.parentNode.insertBefore(host, workspace.nextSibling);
+
+        $('#lib-search').addEventListener('input', e => { state.search = e.target.value; renderTable(); });
+        $('#lib-f-compat').addEventListener('click', () => { state.filters.compat = !state.filters.compat; renderTable(); });
+        [['#lib-f-bpm-min', 'bpmMin'], ['#lib-f-bpm-max', 'bpmMax'], ['#lib-f-energy', 'energy'], ['#lib-f-layer', 'layer']].forEach(([sel, k]) =>
+            $(sel).addEventListener('input', e => { state.filters[k] = e.target.value; renderTable(); }));
+        $('#lib-close').addEventListener('click', () => setOpen(false));
+        $('#lib-scan').addEventListener('click', rescan);
+        $('#lib-analyze-all').addEventListener('click', async () => {
+            try { state.analysis = await api('api/analyze', {}); renderAnalysisStatus(); pollAnalysis(); }
+            catch (e) { status(`No se pudo iniciar el análisis: ${e.message}`, 'err'); }
+        });
+
+        const toggle = document.getElementById('btn-library-toggle');
+        if (toggle) toggle.addEventListener('click', () => setOpen(!state.open));
+        document.addEventListener('keydown', e => {
+            if (e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.key === 'l' || e.key === 'L') { setOpen(!state.open); e.preventDefault(); }
+            if (e.key === 'Escape' && state.open) setOpen(false);
+            if (e.key === 'Enter' && state.open && state.selected.size) { loadSelectedTo(null); e.preventDefault(); }
+        });
+        // La compatibilidad depende del deck que suena: refrescar cada tanto
+        setInterval(() => { if (state.open) renderTable(); }, 4000);
+    }
+
+    function setOpen(open) {
+        state.open = open;
+        document.body.classList.toggle('library-open', open);
+        const t = document.getElementById('btn-library-toggle');
+        if (t) t.classList.toggle('active', open);
+        if (open) { render(); setTimeout(() => $('#lib-search') && $('#lib-search').focus(), 50); }
+        window.dispatchEvent(new Event('resize'));
+    }
+
+    function render() {
+        renderSidebar();
+        renderTable();
+        renderAnalysisStatus();
+        const dirs = $('#lib-dirs');
+        if (dirs) dirs.textContent = state.musicDirs ? state.musicDirs.join(' · ') : '';
+    }
+
+    function renderSidebar() {
+        const el = $('#lib-side-list');
+        if (!el) return;
+        const sl = app().getSetlist ? app().getSetlist() : [];
+        const item = (type, id, icon, name, count) => {
+            const active = state.view.type === type && (type !== 'playlist' || state.view.id === id);
+            return `<div class="lib-side-item ${active ? 'active' : ''}" data-type="${type}" data-id="${id || ''}">
+                <i class="fa-solid ${icon}"></i><span>${esc(name)}</span><small>${count}</small></div>`;
+        };
+        const pls = state.playlists.filter(p => p.kind !== 'set');
+        const sets = state.playlists.filter(p => p.kind === 'set');
+        el.innerHTML =
+            item('collection', '', 'fa-music', 'Colección', state.tracks.length) +
+            item('setlist', '', 'fa-list-ol', 'Setlist del show', sl.length) +
+            `<div class="lib-side-head">PLAYLISTS <button type="button" class="mx-btn" data-new="playlist" title="Nueva playlist">+</button></div>` +
+            (pls.map(p => item('playlist', p.id, 'fa-list', p.name, p.trackIds.length)).join('') || '<div class="lib-side-empty">Sin playlists</div>') +
+            `<div class="lib-side-head">SETS ARMADOS <button type="button" class="mx-btn" data-new="set" title="Nuevo set">+</button></div>` +
+            (sets.map(p => item('playlist', p.id, 'fa-diagram-project', p.name, p.trackIds.length)).join('') || '<div class="lib-side-empty">Sin sets</div>');
+        el.querySelectorAll('.lib-side-item').forEach(n => n.addEventListener('click', () => {
+            state.view = n.dataset.type === 'playlist' ? { type: 'playlist', id: parseInt(n.dataset.id) } : { type: n.dataset.type };
+            state.selected.clear();
+            state.sortKey = null;
+            state.lastResult = null;
+            render();
+        }));
+        el.querySelectorAll('[data-new]').forEach(b => b.addEventListener('click', async e => {
+            e.stopPropagation();
+            const kind = b.dataset.new;
+            const name = prompt(kind === 'set' ? 'Nombre del set:' : 'Nombre de la playlist:');
+            if (!name) return;
+            const ids = Array.from(state.selected).map(k => k.split('#')[0]).filter(id => state.byId.has(id));
+            const pl = await api('api/playlists', { name, kind, trackIds: ids });
+            await loadPlaylists();
+            state.view = { type: 'playlist', id: pl.id };
+            render();
+        }));
+        // Soltar temas sobre una playlist de la barra lateral
+        el.querySelectorAll('.lib-side-item[data-type="playlist"]').forEach(n => {
+            n.addEventListener('dragover', e => { e.preventDefault(); n.classList.add('drop'); });
+            n.addEventListener('dragleave', () => n.classList.remove('drop'));
+            n.addEventListener('drop', e => {
+                e.preventDefault(); n.classList.remove('drop');
+                addToPlaylist(parseInt(n.dataset.id), dragIds());
+            });
+        });
+    }
+
+    function renderActions() {
+        const el = $('#lib-actions');
+        const v = state.view;
+        const sel = state.selected.size;
+        const plOptions = state.playlists.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+        let html = `
+            <span class="lib-sel">${sel ? `${sel} seleccionado${sel > 1 ? 's' : ''}` : 'Doble clic: cargar en el deck libre'}</span>
+            <button type="button" class="mx-btn" data-act="deckA" ${sel ? '' : 'disabled'}>→ DECK A</button>
+            <button type="button" class="mx-btn" data-act="deckB" ${sel ? '' : 'disabled'}>→ DECK B</button>`;
+        if (v.type !== 'setlist') {
+            html += `
+            <button type="button" class="mx-btn" data-act="next" ${sel ? '' : 'disabled'} title="Insertar como próximo tema del setlist">SIGUIENTE EN EL SET</button>
+            <button type="button" class="mx-btn" data-act="append" ${sel ? '' : 'disabled'} title="Agregar al final del setlist">+ SETLIST</button>
+            <select id="lib-add-pl" ${sel ? '' : 'disabled'}><option value="">Agregar a playlist…</option>${plOptions}</select>
+            <button type="button" class="mx-btn" data-act="reanalyze" ${sel ? '' : 'disabled'} title="Volver a analizar los temas seleccionados">RE-ANALIZAR</button>`;
+        }
+        html += '<span class="lib-grow"></span>';
+        if (v.type === 'playlist') {
+            html += `
+            <span class="lib-builder">
+                <label title="El primer tema queda fijo"><input type="checkbox" id="lib-keep-first" checked> fijar 1º</label>
+                <label title="El último tema queda fijo"><input type="checkbox" id="lib-keep-last"> fijar último</label>
+                <label title="Salto máximo de BPM entre temas">±<input type="number" id="lib-max-jump" value="3" min="1" max="20" step="0.5"> BPM</label>
+                <button type="button" class="mx-btn lib-build" data-act="build"><i class="fa-solid fa-wand-magic-sparkles"></i> ARMAR CON DJ-PALOOZA</button>
+            </span>
+            <button type="button" class="mx-btn" data-act="toSetlist" title="Reemplazar el setlist del show por esta lista">USAR COMO SETLIST</button>
+            <button type="button" class="mx-btn" data-act="remove" ${sel ? '' : 'disabled'}>QUITAR</button>
+            <button type="button" class="mx-btn" data-act="rename">RENOMBRAR</button>
+            <button type="button" class="mx-btn" data-act="delete">BORRAR</button>`;
+        } else if (v.type === 'setlist') {
+            html += `
+            <span class="lib-builder">
+                <label title="Salto máximo de BPM entre temas">±<input type="number" id="lib-max-jump" value="3" min="1" max="20" step="0.5"> BPM</label>
+                <button type="button" class="mx-btn lib-build" data-act="buildRest" title="Reordena los temas que faltan después del que está sonando"><i class="fa-solid fa-wand-magic-sparkles"></i> REORDENAR LO QUE FALTA</button>
+            </span>
+            <button type="button" class="mx-btn" data-act="applyAnalysis" title="Copiar BPM exacto y tonalidad del análisis al setlist">APLICAR ANÁLISIS</button>
+            <button type="button" class="mx-btn" data-act="saveSet" title="Guardar el setlist actual como un set en la biblioteca">GUARDAR COMO SET</button>`;
+        }
+        el.innerHTML = html;
+        el.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => action(b.dataset.act)));
+        const addPl = $('#lib-add-pl');
+        if (addPl) addPl.addEventListener('change', () => {
+            if (addPl.value) addToPlaylist(parseInt(addPl.value), selectedLibIds());
+            addPl.value = '';
+        });
+    }
+
+    const COLS = [
+        ['compat', '', 'Compatibilidad con el deck que suena'],
+        ['pos', '#'], ['title', 'Título'], ['artist', 'Artista'], ['bpm', 'BPM'], ['camelot', 'Tono'],
+        ['energy', 'E', 'Energía 1-5 (clic para cambiar)'], ['layer', 'Tipo', 'Textura / Cimiento / Puente (clic para cambiar)'],
+        ['duration', 'Dur.'], ['ext', 'Formato'], ['analyzed', '', 'Estado del análisis']
+    ];
+
+    function renderTable() {
+        const thead = $('#lib-thead'), tbody = $('#lib-tbody');
+        if (!thead) return;
+        renderActions();
+        $('#lib-f-compat').classList.toggle('active', state.filters.compat);
+        thead.innerHTML = '<tr>' + COLS.map(([k, label, title]) =>
+            `<th data-k="${k}" class="c-${k} ${state.sortKey === k ? (state.sortDir > 0 ? 'asc' : 'desc') : ''}" ${title ? `title="${esc(title)}"` : ''}>${label}</th>`).join('') + '</tr>';
+        thead.querySelectorAll('th').forEach(th => th.addEventListener('click', () => {
+            const k = th.dataset.k;
+            if (state.sortKey === k) { if (state.sortDir > 0) state.sortDir = -1; else { state.sortKey = null; state.sortDir = 1; } }
+            else { state.sortKey = k; state.sortDir = 1; }
+            renderTable();
+        }));
+
+        const rows = filteredRows();
+        state.visible = rows;
+        const viol = new Map();
+        if (state.lastResult && state.lastResult.violations) {
+            state.lastResult.violations.forEach(v => viol.set(v.to, v.type));
+        }
+        const deckTracks = { A: window.getDeckTrack && window.getDeckTrack('A'), B: window.getDeckTrack && window.getDeckTrack('B') };
+        const onDeck = r => ['A', 'B'].filter(id => {
+            const tr = deckTracks[id];
+            if (!tr) return false;
+            if (r.set) return tr === r.set;
+            return window.djDecks && window.djDecks.libIdFor(tr) === (r.lib && r.lib.id);
+        });
+
+        tbody.innerHTML = rows.map(r => {
+            const v = r.set ? viol.get(r.set.id) : viol.get(r.lib && r.lib.id);
+            const decks = onDeck(r);
+            const cls = [state.selected.has(r.key) ? 'sel' : '', r.playable ? '' : 'noaudio', v ? 'viol' : '',
+                decks.length ? 'ondeck' : ''].join(' ');
+            const status = !r.lib ? '<i class="fa-solid fa-circle-exclamation" title="Sin archivo local"></i>'
+                : r.lib.analysisError ? `<i class="fa-solid fa-triangle-exclamation" title="${esc(r.lib.analysisError)}"></i>`
+                : r.analyzed ? '<i class="fa-solid fa-check" title="Analizado"></i>' : '<i class="fa-solid fa-hourglass-half" title="Análisis pendiente"></i>';
+            return `<tr data-key="${esc(r.key)}" class="${cls}" draggable="true" ${v ? `title="Transición con problema: ${v === 'bpm' ? 'salto de BPM' : 'dos Cimientos seguidos'}"` : ''}>
+                <td class="c-compat"><span class="dot ${r.compat || ''}"></span></td>
+                <td class="c-pos">${r.pos}</td>
+                <td class="c-title">${decks.map(d => `<span class="deck-badge deck-${d.toLowerCase()}">${d}</span>`).join('')}${esc(r.title)}</td>
+                <td class="c-artist">${esc(r.artist)}</td>
+                <td class="c-bpm editable" data-edit="bpm" title="Shift+clic para corregir el BPM">${r.bpm ? (+r.bpm).toFixed(r.bpm % 1 ? 2 : 0) : ''}</td>
+                <td class="c-camelot editable" data-edit="camelot" title="Shift+clic para corregir la tonalidad"><span class="cam cam-${(camelotOf(r) || {}).l || ''}">${esc(r.camelot)}</span></td>
+                <td class="c-energy editable" data-edit="energy">${r.energy || ''}</td>
+                <td class="c-layer editable" data-edit="layer"><span class="layer layer-${(r.layer || '').toLowerCase()}">${esc(r.layer || '—')}</span></td>
+                <td class="c-duration">${fmtDur(r.duration)}</td>
+                <td class="c-ext">${esc((r.ext || '').toUpperCase())}</td>
+                <td class="c-analyzed">${status}</td></tr>`;
+        }).join('') || `<tr><td colspan="${COLS.length}" class="lib-empty">${state.tracks.length ? 'No hay temas que coincidan' : 'La biblioteca está vacía o el servidor no está actualizado. Reiniciá server.py.'}</td></tr>`;
+
+        tbody.querySelectorAll('tr[data-key]').forEach(tr => {
+            tr.addEventListener('click', e => {
+                const cell = e.target.closest('[data-edit]');
+                const manual = cell && (cell.dataset.edit === 'bpm' || cell.dataset.edit === 'camelot');
+                if (cell && manual && e.shiftKey) { editCell(tr.dataset.key, cell.dataset.edit); return; }
+                if (cell && !manual && state.selected.has(tr.dataset.key) && !e.shiftKey && !e.ctrlKey) { editCell(tr.dataset.key, cell.dataset.edit); return; }
+                select(tr.dataset.key, e);
+            });
+            tr.addEventListener('dblclick', e => {
+                if (e.target.closest('[data-edit]')) return;
+                state.selected = new Set([tr.dataset.key]);
+                loadSelectedTo(null);
+            });
+            tr.addEventListener('dragstart', e => {
+                if (!state.selected.has(tr.dataset.key)) state.selected = new Set([tr.dataset.key]);
+                e.dataTransfer.setData('text/plain', tr.dataset.key);
+                e.dataTransfer.effectAllowed = 'copyMove';
+                state.dragging = tr.dataset.key;
+            });
+            // Reordenar dentro de una playlist (con orden manual)
+            tr.addEventListener('dragover', e => { if (canReorder()) { e.preventDefault(); tr.classList.add('drop-target'); } });
+            tr.addEventListener('dragleave', () => tr.classList.remove('drop-target'));
+            tr.addEventListener('drop', e => {
+                tr.classList.remove('drop-target');
+                if (!canReorder()) return;
+                e.preventDefault();
+                reorderTo(tr.dataset.key);
+            });
+        });
+        renderStatusbar(rows);
+        renderSidebarCounts();
+    }
+
+    function renderSidebarCounts() { /* los contadores se renderizan en renderSidebar */ }
+
+    function renderStatusbar(rows) {
+        const el = $('#lib-statusbar');
+        if (!el) return;
+        const ref = referenceTrack();
+        let txt = `${rows.length} tema${rows.length === 1 ? '' : 's'}`;
+        const total = rows.reduce((a, r) => a + (r.duration || 0), 0);
+        if (total) txt += ` · ${Math.floor(total / 3600)}h ${String(Math.floor(total % 3600 / 60)).padStart(2, '0')}m`;
+        if (ref) txt += ` · Referencia: ${ref.title} (${ref.bpm ? ref.bpm.toFixed(1) : '?'} BPM, ${(camelotOf(ref) || {}).txt || '?'})`;
+        if (state.lastResult) {
+            const r = state.lastResult;
+            txt += r.exact ? ' · ✔ Set armado sin violaciones'
+                : ` · ⚠ ${r.violations.length} transición${r.violations.length === 1 ? '' : 'es'} con problemas (marcadas en rojo)`;
+        }
+        el.innerHTML = esc(txt) + (state.flash ? ` <span class="lib-flash ${state.flash.kind}">${esc(state.flash.text)}</span>` : '');
+    }
+
+    function status(text, kind = 'ok') {
+        state.flash = { text, kind };
+        renderStatusbar(state.visible || []);
+        clearTimeout(status.t);
+        status.t = setTimeout(() => { state.flash = null; renderStatusbar(state.visible || []); }, 6000);
+    }
+
+    function renderAnalysisStatus() {
+        const el = $('#lib-analysis-status');
+        if (!el) return;
+        const s = state.analysis;
+        const pending = state.tracks.filter(t => !t.analyzed).length;
+        if (s && s.running) {
+            const cur = state.byId.get(s.current);
+            el.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Analizando ${s.done + 1}/${s.total}<br><small>${esc(cur ? cur.title : '')}</small>`;
+        } else {
+            el.innerHTML = pending ? `${pending} tema${pending > 1 ? 's' : ''} sin analizar` : (state.tracks.length ? '<i class="fa-solid fa-check"></i> Todo analizado' : '');
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Interacción
+    // -------------------------------------------------------------------------
+    function select(key, e) {
+        const keys = (state.visible || []).map(r => r.key);
+        if (e.shiftKey && state.lastClicked && keys.includes(state.lastClicked)) {
+            const a = keys.indexOf(state.lastClicked), b = keys.indexOf(key);
+            keys.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(k => state.selected.add(k));
+        } else if (e.ctrlKey || e.metaKey) {
+            state.selected.has(key) ? state.selected.delete(key) : state.selected.add(key);
+            state.lastClicked = key;
+        } else {
+            state.selected = new Set([key]);
+            state.lastClicked = key;
+        }
+        renderTable();
+    }
+
+    function selectedRows() {
+        return (state.visible || []).filter(r => state.selected.has(r.key));
+    }
+    function selectedLibIds() {
+        return selectedRows().map(r => r.lib && r.lib.id).filter(Boolean);
+    }
+    function dragIds() {
+        if (!state.dragging) return [];
+        if (!state.selected.has(state.dragging)) state.selected = new Set([state.dragging]);
+        return selectedLibIds();
+    }
+    const canReorder = () => state.view.type === 'playlist' && !state.sortKey && !state.search && !Object.values(state.filters).some(Boolean);
+
+    async function reorderTo(targetKey) {
+        const pl = state.playlists.find(p => p.id === state.view.id);
+        if (!pl) return;
+        const rows = state.visible;
+        const moving = rows.filter(r => state.selected.has(r.key));
+        const rest = rows.filter(r => !state.selected.has(r.key));
+        let idx = rest.findIndex(r => r.key === targetKey);
+        if (idx < 0) idx = rest.length;
+        const order = [...rest.slice(0, idx), ...moving, ...rest.slice(idx)].map(r => r.lib.id);
+        await savePlaylist(pl, order);
+        state.selected.clear();
+    }
+
+    async function savePlaylist(pl, trackIds) {
+        const saved = await api('api/playlists', { id: pl.id, name: pl.name, kind: pl.kind, trackIds });
+        Object.assign(pl, saved);
+        render();
+    }
+
+    async function addToPlaylist(pid, ids) {
+        const pl = state.playlists.find(p => p.id === pid);
+        if (!pl || !ids.length) return;
+        await savePlaylist(pl, pl.trackIds.concat(ids));
+        status(`${ids.length} tema${ids.length > 1 ? 's' : ''} agregado${ids.length > 1 ? 's' : ''} a "${pl.name}"`);
+    }
+
+    async function editCell(key, field) {
+        const row = (state.visible || []).find(r => r.key === key);
+        if (!row) return;
+        let value;
+        if (field === 'bpm' || field === 'camelot') return editManual(row, field);
+        if (field === 'layer') {
+            const cur = LAYERS.indexOf(row.layer || '');
+            value = LAYERS[(cur + 1) % LAYERS.length];
+        } else {
+            value = ((parseInt(row.energy) || 0) % 5) + 1;
+        }
+        if (row.set) {
+            // Vista setlist: se edita el tema del show (guardar con GUARDAR CSV)
+            row.set[field] = value || (field === 'layer' ? 'Textura' : 3);
+            if (app().refreshSetlist) app().refreshSetlist();
+        }
+        if (row.lib) {
+            try {
+                const t = await api(`api/track/${encodeURIComponent(row.lib.id)}`, { [field]: value });
+                Object.assign(row.lib, t);
+            } catch (e) { status(`No se pudo guardar: ${e.message}`, 'err'); }
+        }
+        renderTable();
+    }
+
+    // Corrección manual de BPM (p. ej. mitad/doble) o tonalidad
+    async function editManual(row, field) {
+        if (!row.lib) { status('Solo se pueden corregir temas de la biblioteca', 'warn'); return; }
+        let patch;
+        if (field === 'bpm') {
+            const v = prompt(`BPM de "${row.title}" (vacío = volver al analizado):`, row.bpm ? (+row.bpm).toFixed(2) : '');
+            if (v === null) return;
+            const n = parseFloat(String(v).replace(',', '.'));
+            if (v.trim() && !(n >= 40 && n <= 250)) { status('BPM inválido', 'err'); return; }
+            patch = { bpm: v.trim() ? Math.round(n * 100) / 100 : null };
+        } else {
+            const v = prompt(`Tonalidad Camelot de "${row.title}" (ej. 8A, 3B; vacío = volver a la analizada):`, row.camelot || '');
+            if (v === null) return;
+            const c = v.trim().toUpperCase();
+            if (c && !CAMELOT_NAMES[c]) { status('Tonalidad inválida: usá formato Camelot (1A a 12B)', 'err'); return; }
+            patch = { camelot: c || null, key: c ? CAMELOT_NAMES[c] : null };
+        }
+        try {
+            const t = await api(`api/track/${encodeURIComponent(row.lib.id)}`, patch);
+            Object.assign(row.lib, t);
+            if (window.djDecks) window.djDecks.invalidate(row.lib.id);
+            status('Corrección guardada');
+        } catch (e) { status(`No se pudo guardar: ${e.message}`, 'err'); }
+        renderTable();
+    }
+
+    function loadSelectedTo(deckId) {
+        const r = selectedRows()[0];
+        if (!r) return;
+        if (!r.playable) { status('Ese tema no tiene archivo de audio local', 'err'); return; }
+        const res = r.set
+            ? (app().loadSetlistIndexTo ? app().loadSetlistIndexTo(r.pos - 1, deckId) : { ok: false, msg: 'app.js no actualizado' })
+            : (app().loadLibraryTrack ? app().loadLibraryTrack(r.lib, deckId) : { ok: false, msg: 'app.js no actualizado' });
+        status(res.msg || (res.ok ? 'Cargado' : 'No se pudo cargar'), res.ok ? 'ok' : 'err');
+        renderTable();
+    }
+
+    function trackPayload(r, i) {
+        return {
+            id: r.set ? r.set.id : r.lib.id,
+            title: r.title, bpm: r.bpm, layer: r.layer || '', energy: parseInt(r.energy) || 3,
+            camelot: r.camelot, originalIndex: i
+        };
+    }
+
+    async function action(act) {
+        const v = state.view;
+        const pl = v.type === 'playlist' ? state.playlists.find(p => p.id === v.id) : null;
+        try {
+            if (act === 'deckA' || act === 'deckB') return loadSelectedTo(act === 'deckA' ? 'A' : 'B');
+            if (act === 'next' || act === 'append') {
+                const rows = selectedRows().filter(r => r.lib);
+                (act === 'next' ? rows.slice().reverse() : rows).forEach(r => app().addToSetlist(r.lib, act));
+                status(`${rows.length} tema${rows.length > 1 ? 's' : ''} ${act === 'next' ? 'insertado(s) como siguiente' : 'agregado(s) al setlist'}`);
+                return render();
+            }
+            if (act === 'reanalyze') {
+                const ids = selectedLibIds();
+                state.analysis = await api('api/analyze', { ids, force: true });
+                ids.forEach(id => { const t = state.byId.get(id); if (t) t.analyzed = false; });
+                pollAnalysis();
+                return render();
+            }
+            if (act === 'remove' && pl) {
+                const keep = state.visible.filter(r => !state.selected.has(r.key)).map(r => r.lib.id);
+                state.selected.clear();
+                return savePlaylist(pl, keep);
+            }
+            if (act === 'rename' && pl) {
+                const name = prompt('Nuevo nombre:', pl.name);
+                if (name) { pl.name = name; await savePlaylist(pl, pl.trackIds); await loadPlaylists(); }
+                return;
+            }
+            if (act === 'delete' && pl) {
+                if (!confirm(`¿Borrar "${pl.name}"? Los temas no se borran de la colección.`)) return;
+                await api('api/playlists/delete', { id: pl.id });
+                state.view = { type: 'collection' };
+                await loadPlaylists();
+                return render();
+            }
+            if (act === 'toSetlist' && pl) {
+                if (!confirm(`¿Reemplazar el setlist del show por "${pl.name}" (${pl.trackIds.length} temas)?\nAcordate de GUARDAR CSV si querés conservarlo.`)) return;
+                const tracks = pl.trackIds.map(id => state.byId.get(id)).filter(Boolean);
+                app().replaceSetlist(tracks);
+                state.view = { type: 'setlist' };
+                return render();
+            }
+            if (act === 'build' && pl) {
+                const rows = state.visible.length === pl.trackIds.length ? state.visible : rowsForView();
+                const tracks = rows.map(trackPayload);
+                const keepFirst = $('#lib-keep-first').checked, keepLast = $('#lib-keep-last').checked;
+                status('Armando el set…');
+                const res = await api('api/build_set', {
+                    tracks, firstId: keepFirst && tracks[0] ? tracks[0].id : null,
+                    lastId: keepLast && tracks.length ? tracks[tracks.length - 1].id : null,
+                    maxBpmJump: parseFloat($('#lib-max-jump').value) || 3
+                });
+                state.lastResult = res;
+                state.sortKey = null;
+                await savePlaylist(pl, res.order);
+                status(res.exact ? 'Set armado respetando todas las reglas' : 'No hay orden perfecto: se minimizaron las violaciones', res.exact ? 'ok' : 'warn');
+                return;
+            }
+            if (act === 'buildRest') {
+                const st = app().state();
+                const sl = app().getSetlist();
+                const rows = rowsForView();
+                const anchor = rows[st.activeTrackIndex];
+                const rest = rows.slice(st.activeTrackIndex + 1);
+                if (rest.length < 2) { status('No quedan temas suficientes para reordenar', 'warn'); return; }
+                const tracks = [anchor, ...rest].map(trackPayload);
+                status('Reordenando lo que falta del set…');
+                const res = await api('api/build_set', {
+                    tracks, firstId: tracks[0].id, maxBpmJump: parseFloat($('#lib-max-jump').value) || 3
+                });
+                state.lastResult = res;
+                state.sortKey = null;
+                app().reorderRemaining(res.order.slice(1));
+                status(res.exact ? `Quedan ${sl.length - st.activeTrackIndex - 1} temas reordenados sin violaciones` : 'Reordenado con el menor número posible de violaciones', res.exact ? 'ok' : 'warn');
+                return render();
+            }
+            if (act === 'applyAnalysis') {
+                const n = app().applyAnalysisToSetlist();
+                status(`${n} tema${n === 1 ? '' : 's'} actualizado${n === 1 ? '' : 's'} con BPM y tonalidad del análisis. Usá GUARDAR CSV para conservarlo.`);
+                return render();
+            }
+            if (act === 'saveSet') {
+                const name = prompt('Nombre del set:', `Set ${new Date().toLocaleDateString('es-AR')}`);
+                if (!name) return;
+                const ids = rowsForView().map(r => r.lib && r.lib.id).filter(Boolean);
+                const saved = await api('api/playlists', { name, kind: 'set', trackIds: ids });
+                await loadPlaylists();
+                status(`Set "${saved.name}" guardado con ${ids.length} temas`);
+                return;
+            }
+        } catch (e) {
+            status(e.message, 'err');
+        }
+    }
+
+    async function rescan() {
+        try {
+            status('Buscando temas…');
+            const r = await api('api/library/scan', { analyze: true });
+            await loadLibrary();
+            status(`${r.total} temas · ${r.added} nuevos · ${r.missing} faltantes`);
+            pollAnalysis();
+        } catch (e) { status(`No se pudo escanear: ${e.message}`, 'err'); }
+    }
+
+    window.djLibrary = {
+        get: id => state.byId.get(id),
+        all: () => state.tracks,
+        reload: loadLibrary,
+        open: () => setOpen(true),
+        refresh: () => { if (state.open) render(); },
+        harmonicDistance, camelotOf
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+        build();
+        loadLibrary();
+        loadPlaylists();
+        pollAnalysis();
+    });
+})();

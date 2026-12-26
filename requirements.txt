@@ -1,0 +1,12 @@
+# Servidor, biblioteca y análisis
+numpy
+scipy
+librosa
+soundfile
+av          # decodifica m4a/aac/mp3/flac/aiff sin instalar ffmpeg
+mutagen     # lee etiquetas (artista/título)
+
+# Herramientas existentes del proyecto
+pydub
+openpyxl
+reportlab
