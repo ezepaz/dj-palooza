@@ -223,6 +223,7 @@ def _row_to_track(row, full=False, cuts=None):
         "analysisError": row["analysis_error"],
         "layer": user.get("layer", ""),
         "notes": user.get("notes", ""),
+        "fromRekordbox": bool(user.get("rekordbox")),
     }
     a = analysis or {}
     t["duration"] = a.get("duration")
@@ -268,7 +269,8 @@ def get_waveform(tid):
     return bytes(row["waveform"]), a.get("wfRate")
 
 
-USER_FIELDS = {"title", "artist", "layer", "notes", "bpm", "gridOffset", "key", "camelot", "energy", "entryBar", "exitBar"}
+USER_FIELDS = {"title", "artist", "layer", "notes", "bpm", "gridOffset", "key", "camelot", "energy", "entryBar", "exitBar",
+               "rekordbox"}
 
 
 def update_user(tid, fields):

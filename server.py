@@ -11,6 +11,7 @@ import re
 import mimetypes
 
 import library
+import rekordbox_xml
 import set_builder
 
 PORT = int(os.environ.get("DJ_PALOOZA_PORT", "8000"))
@@ -116,6 +117,16 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
             return self._json({'playlists': library.list_playlists()})
         if path == '/api/analyze/status':
             return self._json(library.analysis_queue.get_status())
+        if path == '/api/rekordbox/export':
+            ids = [i for i in (query.get('playlists', [''])[0] or '').split(',') if i]
+            body = rekordbox_xml.export_xml(ids or None).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/xml; charset=utf-8')
+            self.send_header('Content-Disposition', 'attachment; filename="dj-palooza-rekordbox.xml"')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         m = re.match(r'^/api/track/([A-Za-z0-9_-]+)(/waveform)?$', path)
         if m:
             tid = m.group(1)
@@ -196,6 +207,12 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/playlists/delete':
             library.delete_playlist(data['id'])
             return self._json({'ok': True})
+        if path == '/api/rekordbox/import':
+            if not data.get('xml'):
+                raise ValueError('Falta el contenido del XML')
+            return self._json(rekordbox_xml.import_xml(data['xml'], data.get('options') or {}))
+        if path == '/api/rekordbox/revert':
+            return self._json({'reverted': rekordbox_xml.revert_import()})
         if path == '/api/build_set':
             tracks = data.get('tracks') or []
             result = set_builder.build_set(

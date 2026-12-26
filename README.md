@@ -36,6 +36,17 @@ Abrí `http://localhost:8000` en Chrome o Edge. El motor de audio se activa con 
 El `setlist.csv` suma una columna `ID Biblioteca` para enlazar cada tema con su archivo.
 Los temas que tienen el ID de YouTube entre corchetes en el nombre del archivo se enlazan solos.
 
+## rekordbox (opcional)
+
+dj-palooza no necesita rekordbox. Si lo tenés, podés aprovechar su trabajo con su XML oficial,
+sin tocar su base interna. Los botones están en la barra lateral de la biblioteca.
+
+- **Importar XML:** en rekordbox, *File → Export Collection in xml format*; después elegí ese
+  archivo. Trae BPM y beatgrid, tonalidad, hot cues y playlists, y enlaza los temas por ruta o
+  por nombre de archivo. **Revertir importación** vuelve al análisis propio.
+- **Exportar XML:** la playlist o el set abierto (o toda la colección) en formato rekordbox, con
+  beatgrid, tonalidad, hot cues y los compases IN/OUT como memory cues.
+
 ## Automix
 
 La mezcla arranca N compases antes del compás de salida del tema (por defecto 1, como el

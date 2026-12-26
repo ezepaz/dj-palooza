@@ -208,6 +208,13 @@
                     <button type="button" class="mx-btn" id="lib-scan" title="Buscar temas nuevos en las carpetas de música"><i class="fa-solid fa-rotate"></i> Re-escanear</button>
                     <button type="button" class="mx-btn" id="lib-analyze-all" title="Analizar los temas pendientes"><i class="fa-solid fa-wave-square"></i> Analizar pendientes</button>
                     <div class="lib-dirs" id="lib-dirs"></div>
+                    <div class="lib-rb">
+                        <div class="lib-side-head" title="Integración opcional por el XML oficial de rekordbox">REKORDBOX (OPCIONAL)</div>
+                        <button type="button" class="mx-btn" id="lib-rb-import" title="rekordbox: File > Export Collection in xml format, y elegí ese archivo"><i class="fa-solid fa-file-import"></i> Importar XML</button>
+                        <button type="button" class="mx-btn" id="lib-rb-export" title="Genera un XML que rekordbox puede importar (playlist o set abierto, o toda la colección)"><i class="fa-solid fa-file-export"></i> Exportar XML</button>
+                        <button type="button" class="mx-btn" id="lib-rb-revert" title="Quitar los datos importados de rekordbox y volver al análisis de dj-palooza"><i class="fa-solid fa-rotate-left"></i> Revertir importación</button>
+                        <input type="file" id="lib-rb-file" accept=".xml,text/xml" hidden>
+                    </div>
                 </div>
             </aside>
             <div class="lib-main">
@@ -236,6 +243,26 @@
         $('#lib-analyze-all').addEventListener('click', async () => {
             try { state.analysis = await api('api/analyze', {}); renderAnalysisStatus(); pollAnalysis(); }
             catch (e) { status(`No se pudo iniciar el análisis: ${e.message}`, 'err'); }
+        });
+
+        // ---- rekordbox (opcional) ----
+        const rbFile = $('#lib-rb-file');
+        $('#lib-rb-import').addEventListener('click', () => rbFile.click());
+        rbFile.addEventListener('change', () => { if (rbFile.files[0]) rekordboxImport(rbFile.files[0]); rbFile.value = ''; });
+        $('#lib-rb-export').addEventListener('click', () => {
+            const v = state.view;
+            const q = v.type === 'playlist' ? `?playlists=${v.id}` : '';
+            window.location.href = `api/rekordbox/export${q}`;
+            status(v.type === 'playlist' ? 'Exportando la playlist abierta…' : 'Exportando toda la colección…');
+        });
+        $('#lib-rb-revert').addEventListener('click', async () => {
+            if (!confirm('¿Quitar BPM, grilla y tonalidad importados de rekordbox? (los hot cues y playlists quedan)')) return;
+            try {
+                const r = await api('api/rekordbox/revert', {});
+                await loadLibrary();
+                ['A', 'B'].forEach(id => window.djDecks && window.djDecks.D[id].libId && window.djDecks.invalidate(window.djDecks.D[id].libId));
+                status(`${r.reverted} temas volvieron al análisis de dj-palooza`);
+            } catch (e) { status(e.message, 'err'); }
         });
 
         const toggle = document.getElementById('btn-library-toggle');
@@ -403,6 +430,7 @@
                 decks.length ? 'ondeck' : ''].join(' ');
             const status = !r.lib ? '<i class="fa-solid fa-circle-exclamation" title="Sin archivo local"></i>'
                 : r.lib.analysisError ? `<i class="fa-solid fa-triangle-exclamation" title="${esc(r.lib.analysisError)}"></i>`
+                : r.lib.fromRekordbox ? '<i class="fa-solid fa-r rb-mark" title="BPM/grilla/tonalidad importados de rekordbox"></i>'
                 : r.analyzed ? '<i class="fa-solid fa-check" title="Analizado"></i>' : '<i class="fa-solid fa-hourglass-half" title="Análisis pendiente"></i>';
             return `<tr data-key="${esc(r.key)}" class="${cls}" draggable="true" ${v ? `title="Transición con problema: ${v === 'bpm' ? 'salto de BPM' : 'dos Cimientos seguidos'}"` : ''}>
                 <td class="c-compat"><span class="dot ${r.compat || ''}"></span></td>
@@ -709,6 +737,47 @@
         } catch (e) {
             status(e.message, 'err');
         }
+    }
+
+    // Importa el XML oficial de rekordbox con las opciones elegidas
+    async function rekordboxImport(file) {
+        const modal = document.createElement('div');
+        modal.className = 'lib-modal';
+        modal.innerHTML = `
+            <div class="lib-modal-card">
+                <h3><i class="fa-solid fa-file-import"></i> Importar desde rekordbox</h3>
+                <p>${esc(file.name)} · ${(file.size / 1048576).toFixed(1)} MB. Se enlazan por ruta o nombre de archivo con tu biblioteca.</p>
+                <label><input type="checkbox" data-o="grid" checked> BPM y beatgrid (reemplaza al análisis propio, se puede revertir)</label>
+                <label><input type="checkbox" data-o="key" checked> Tonalidad</label>
+                <label><input type="checkbox" data-o="cues" checked> Hot cues (solo en temas sin hot cues propios)</label>
+                <label><input type="checkbox" data-o="cuesOverwrite"> …y reemplazar los hot cues que ya tengo</label>
+                <label><input type="checkbox" data-o="playlists" checked> Playlists (como "rekordbox / nombre")</label>
+                <div class="lib-modal-actions">
+                    <button type="button" class="mx-btn" data-x="cancel">Cancelar</button>
+                    <button type="button" class="mx-btn lib-build" data-x="ok">Importar</button>
+                </div>
+            </div>`;
+        document.body.appendChild(modal);
+        const choice = await new Promise(res => modal.addEventListener('click', e => {
+            const b = e.target.closest('[data-x]');
+            if (b) res(b.dataset.x);
+        }));
+        const options = {};
+        modal.querySelectorAll('[data-o]').forEach(i => { options[i.dataset.o] = i.checked; });
+        modal.remove();
+        if (choice !== 'ok') return;
+        try {
+            status('Importando XML de rekordbox…');
+            const xml = await file.text();
+            const r = await api('api/rekordbox/import', { xml, options });
+            await loadLibrary();
+            await loadPlaylists();
+            ['A', 'B'].forEach(id => window.djDecks && window.djDecks.D[id].libId && window.djDecks.invalidate(window.djDecks.D[id].libId));
+            let msg = `rekordbox: ${r.matched}/${r.tracks} temas enlazados · ${r.grid} grillas · ${r.key} tonalidades · ${r.cues} hot cues · ${r.playlists} playlists`;
+            if (r.unmatchedCount) msg += ` · ${r.unmatchedCount} sin archivo en la biblioteca`;
+            status(msg, r.unmatchedCount ? 'warn' : 'ok');
+            if (r.unmatchedCount) console.info('Temas de rekordbox sin enlazar:', r.unmatched);
+        } catch (e) { status(`No se pudo importar: ${e.message}`, 'err'); }
     }
 
     async function rescan() {

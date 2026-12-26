@@ -2047,3 +2047,22 @@ body.vj-mode-active .lib-view { display: none !important; }
 .lib-flash.ok { color: #86efac; }
 .lib-flash.warn { color: #fcd34d; }
 .lib-flash.err { color: #fca5a5; }
+
+/* rekordbox (opcional) */
+.lib-rb { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; }
+.lib-rb .lib-side-head { padding: 6px 0 2px; }
+.rb-mark { color: #60a5fa; }
+.lib-modal {
+    position: fixed; inset: 0; z-index: 9999;
+    background: rgba(0, 0, 0, 0.6); display: flex; align-items: center; justify-content: center;
+}
+.lib-modal-card {
+    width: 460px; background: #12121b; border: 1px solid var(--glass-border); border-radius: 12px;
+    padding: 18px 20px; display: flex; flex-direction: column; gap: 8px;
+    font: 0.78rem 'Montserrat', sans-serif; color: var(--text-primary);
+}
+.lib-modal-card h3 { margin: 0 0 4px; font-size: 0.95rem; }
+.lib-modal-card p { margin: 0 0 6px; color: var(--text-muted); font-size: 0.72rem; }
+.lib-modal-card label { display: flex; gap: 8px; align-items: center; }
+.lib-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.lib-modal-actions .mx-btn { padding: 6px 14px; }
