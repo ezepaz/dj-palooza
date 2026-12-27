@@ -24,7 +24,8 @@ import numpy as np
 warnings.filterwarnings("ignore")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "library.db")
+# DJ_PALOOZA_DB: usar otra base (por ejemplo una copia para probar sin tocar la tuya)
+DB_PATH = os.environ.get("DJ_PALOOZA_DB") or os.path.join(BASE_DIR, "library.db")
 CACHE_DIR = os.path.join(BASE_DIR, "cache")
 TRANSCODE_DIR = os.path.join(CACHE_DIR, "transcode")
 
@@ -98,6 +99,12 @@ def _init_schema(conn):
             track_ids TEXT DEFAULT '[]',
             created REAL,
             updated REAL
+        );
+        CREATE TABLE IF NOT EXISTS mixes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created REAL,
+            enabled INTEGER DEFAULT 1,
+            data TEXT
         );
         """)
         cols = {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}
@@ -363,6 +370,57 @@ def save_playlist(data):
 def delete_playlist(pid):
     with _db_lock:
         db().execute("DELETE FROM playlists WHERE id=?", (int(pid),))
+        db().commit()
+
+
+# ---- Mezclas aprendidas (las graba mix-learn.js mientras mezclás a mano) ----
+MIX_MAX_BYTES = 400_000
+
+
+def _mix_row(r):
+    try:
+        data = json.loads(r["data"] or "{}")
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    data.update(id=r["id"], created=r["created"], enabled=bool(r["enabled"]))
+    return data
+
+
+def list_mixes():
+    with _db_lock:
+        rows = db().execute("SELECT * FROM mixes ORDER BY created, id").fetchall()
+    return [m for m in (_mix_row(r) for r in rows) if m]
+
+
+def save_mix(data):
+    if not isinstance(data, dict) or not data.get("lanes"):
+        raise ValueError("Mezcla sin datos")
+    payload = {k: v for k, v in data.items() if k not in ("id", "created", "enabled")}
+    body = json.dumps(payload, ensure_ascii=False)
+    if len(body.encode("utf-8")) > MIX_MAX_BYTES:
+        raise ValueError("Mezcla demasiado grande")
+    now = time.time()
+    with _db_lock:
+        cur = db().execute("INSERT INTO mixes (created, enabled, data) VALUES (?,?,?)", (now, 1, body))
+        db().commit()
+        row = db().execute("SELECT * FROM mixes WHERE id=?", (cur.lastrowid,)).fetchone()
+    return _mix_row(row)
+
+
+def set_mix_enabled(mid, enabled):
+    with _db_lock:
+        cur = db().execute("UPDATE mixes SET enabled=? WHERE id=?", (1 if enabled else 0, int(mid)))
+        db().commit()
+    if not cur.rowcount:
+        raise KeyError(f"Mezcla {mid} no existe")
+    return {"id": int(mid), "enabled": bool(enabled)}
+
+
+def delete_mix(mid):
+    with _db_lock:
+        db().execute("DELETE FROM mixes WHERE id=?", (int(mid),))
         db().commit()
 
 

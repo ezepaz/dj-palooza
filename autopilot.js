@@ -11,6 +11,8 @@
 // que lo soltás; MEZCLAR YA arranca la mezcla en el próximo bloque de 4 compases;
 // SALTAR deja el próximo tema para el final. Si movés el crossfader durante una
 // mezcla, el piloto te deja el control y solo termina de acomodar todo.
+//   COMO VOS: repite tu mezcla aprendida más parecida (mix-learn.js). Automático
+//             la usa cuando hay una tuya para un caso parecido.
 // =============================================================================
 
 (function () {
@@ -29,7 +31,8 @@
         bassSwap: true, tempoReturn: true, continueSet: true, extendBars: 16
     }, (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); } catch (e) { return {}; } })());
     const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-    const STYLE_NAMES = { mezcla: 'MEZCLA', filtro: 'FILTRO', eco: 'ECO', corte: 'CORTE' };
+    const STYLE_NAMES = { mezcla: 'MEZCLA', filtro: 'FILTRO', eco: 'ECO', corte: 'CORTE', learned: 'COMO VOS' };
+    const learn = () => window.djLearn || null;
 
     // Demora real del navegador entre play() y el sonido (se calibra sola en cada arranque en frío)
     let startLatency = clamp(parseFloat(localStorage.getItem('dj_palooza_start_latency')) || 0.04, 0.01, 0.15);
@@ -38,6 +41,9 @@
     let ext = null;       // EXTENDER activo: { deck, auto, remaining (s), lastT }
     let preparedFor = -2; // índice del setlist para el que ya se preparó el deck libre
     let lastTick = performance.now();
+    let tail = null;       // después de una mezcla tuya: los ajustes que hacías en el tema nuevo
+    let pinned = null;     // mezcla aprendida elegida para la próxima (PROBAR)
+    let learnCache = null; // elección de mezcla aprendida para el pase planeado (estable entre cuadros)
 
     // -------------------------------------------------------------------------
     // Utilidades musicales
@@ -71,7 +77,7 @@
     // Plan de la próxima mezcla
     // -------------------------------------------------------------------------
     function chooseStyle(O, I) {
-        if (prefs.style !== 'auto') return prefs.style;
+        if (prefs.style !== 'auto' && prefs.style !== 'learned') return prefs.style;
         const d = D();
         const bpmO = d.effectiveBpm(O), bpmI = d.deckGrid(I).bpm;
         const diff = Math.abs(bpmO / bpmI - 1) * 100;
@@ -99,7 +105,56 @@
         return 16;
     }
 
-    function computePlan() {
+    // Cómo es el pase que viene (para elegir tu mezcla más parecida; mix-learn lo guarda igual)
+    function context(O, I) {
+        const d = D();
+        const tO = d.D[O].track, tI = d.D[I].track;
+        const lib = t => { const id = d.libIdFor(t); return id && window.djLibrary ? window.djLibrary.get(id) : null; };
+        const lO = lib(tO), lI = lib(tI);
+        const eO = lO && parseFloat(lO.energy), eI = lI && parseFloat(lI.energy);
+        return {
+            bpmDiff: Math.round((d.effectiveBpm(O) / d.deckGrid(I).bpm - 1) * 10000) / 100,
+            harm: harmonicDistance(camelotOf(O), camelotOf(I)),
+            energyDelta: eO && eI ? eI - eO : null,
+            fromId: d.libIdFor(tO) || null, toId: d.libIdFor(tI) || null
+        };
+    }
+
+    // Tu mezcla aprendida que mejor encaja en estos dos temas (o null)
+    function learnedPlan(O, I, tO, tI, exitBar, lastBar, startBar) {
+        const L = learn();
+        if (!L || (!L.count() && !pinned)) return null;
+        const d = D();
+        const key = [O, d.libIdFor(tO) || tO.title, d.libIdFor(tI) || tI.title, startBar || 0, prefs.style, prefs.maxSync, pinned || 0, lastBar].join('|');
+        if (learnCache && learnCache.key === key && learnCache.ver === L.version()) return learnCache.plan;
+        const ctx = context(O, I);
+        const entryBase = Math.max(1, parseInt(tI.entryBar) || 1);
+        const gI = d.deckGrid(I);
+        const durI = d.D[I].el.duration || 0;
+        const lastBarI = durI ? Math.floor((durI - gI.offset) / gI.bar) + 1 : Infinity;
+        const fit = (tpl, scale) => {
+            const bars = tpl.bars * scale;
+            const span = Math.max(0, tpl.out.spanBars || 0) * scale; // compases del que sale que usa tu mezcla
+            let start;
+            if (startBar) start = startBar;
+            else {
+                start = exitBar - Math.round(tpl.out.barsToExit * scale);
+                if (start + span > lastBar) start = Math.floor((lastBar - span - 1) / 4) * 4 + 1; // que termine antes del final
+            }
+            if (start < 1 || start + span > lastBar + 0.01) return null;
+            const inBar = Math.max(1, (tpl.inn.anchor === 'start' ? 1 : entryBase) + Math.round(tpl.inn.bars));
+            if (inBar + bars + ((tpl.tailBeats || 0) * scale) / 4 > lastBarI) return null;
+            // Un corte va sin sync; una mezcla larga se sincroniza si se puede
+            const syncMode = bars < 1 ? 'none' : Math.abs(ctx.bpmDiff) <= prefs.maxSync ? 'sync' : tpl.synced ? null : 'none';
+            if (!syncMode) return null;
+            return { mixStartBar: start, entryBar: inBar, bars, syncMode };
+        };
+        const plan = L.choose(ctx, { maxSync: prefs.maxSync, strict: prefs.style === 'auto' && !pinned, fit, forceId: pinned });
+        learnCache = { key, ver: L.version(), plan };
+        return plan;
+    }
+
+    function computePlan(opts = {}) {
         const st = app().state ? app().state() : null;
         const d = D();
         if (!st || !d) return null;
@@ -114,6 +169,17 @@
         let exitBar = app().exitBarOf ? app().exitBarOf(tO) : (parseInt(tO.exitBar) || lastBar - 1);
         if (exitBar > lastBar - 1) exitBar = lastBar - 1;
         const entryBar = tI ? (parseInt(tI.entryBar) || 1) : 1;
+        // Tu mezcla aprendida (ESTILO Como vos, o Automático si hay una para un caso parecido)
+        if (tI && !opts.builtIn && (prefs.style === 'auto' || prefs.style === 'learned' || pinned)) {
+            const L = learnedPlan(O, I, tO, tI, exitBar, lastBar, opts.startBar);
+            if (L) {
+                return {
+                    O, I, tO, tI, style: 'learned', bars: L.bars, exitBar, mixStartBar: L.mixStartBar, entryBar: L.entryBar,
+                    mixStartPos: barTime(O, L.mixStartBar), exitPos: barTime(O, exitBar), entryPos: barTime(I, L.entryBar),
+                    tpl: L.tpl, scale: L.scale, syncMode: L.syncMode
+                };
+            }
+        }
         const style = tI ? chooseStyle(O, I) : 'mezcla';
         const bars = tI ? mixBarsFor(style, I, entryBar) : 0;
         let mixStartBar = exitBar - bars;
@@ -133,29 +199,48 @@
         const { O, I } = p;
         if (!d.hasTrack(I) || d.isPlaying(I)) return false;
         const style = p.style;
-        const synced = style === 'mezcla' || style === 'filtro';
+        const learned = style === 'learned' && !!p.tpl && !!learn();
+        const synced = learned ? p.syncMode === 'sync' : (style === 'mezcla' || style === 'filtro');
         const beatMs = 60000 / d.effectiveBpm(O);
         const bars = opts.bars !== undefined ? opts.bars : p.bars;
+        tail = null;
         tr = {
             O, I, style, synced, bars, t0, beatMs,
-            durMs: Math.max(1, bars) * 4 * beatMs * (bars ? 1 : 0),
+            durMs: learned ? bars * 4 * beatMs : Math.max(1, bars) * 4 * beatMs * (bars ? 1 : 0),
             entryPos: p.entryPos, phase: 'preroll', manual: false, swapped: false,
             lastX: null, seeks: 0, holdUntil: 0, title: p.tI ? p.tI.title : ''
         };
+        if (learned) {
+            const scale = p.scale || 1;
+            const sum = p.tpl.summary || {};
+            tr.player = learn().player(p.tpl, O, I, scale);
+            tr.swapBeat = (sum.swapBeat || 0) * scale;
+            tr.tplText = sum.text || 'tu mezcla';
+            learn().markUsed(p.tpl.id);
+            if (pinned === p.tpl.id) pinned = null;
+            learnCache = null;
+        }
         if (app().beginTransition) app().beginTransition(I);
         const eO = engine.deck(O), eI = engine.deck(I);
         // El que sale mantiene su tempo durante la mezcla (si venía volviendo a su
         // tempo original, se congela: así el compás de entrada cae donde se calculó)
         d.cancelGlide(O);
-        // El que entra arranca en silencio (crossfader del lado del que sale)
-        setX(side(O));
-        eI.setFader(1);
-        eI.setFilter(style === 'filtro' ? -0.65 : 0);
-        eI.toggleKill('low', !!(prefs.bassSwap && synced && bars >= 4));
-        eO.toggleKill('low', false);
+        if (learned) tr.player.prepare(performance.now(), t0); // el que entra, como lo preparabas vos
+        else {
+            // El que entra arranca en silencio (crossfader del lado del que sale)
+            setX(side(O));
+            eI.setFader(1);
+            eI.setFilter(style === 'filtro' ? -0.65 : 0);
+            eI.toggleKill('low', !!(prefs.bassSwap && synced && bars >= 4));
+            eO.toggleKill('low', false);
+        }
         if (synced) {
             d.cancelGlide(I);
-            if (!d.matchTempo(I, O)) { tr.synced = false; tr.style = 'eco'; tr.durMs = 0; }
+            if (!d.matchTempo(I, O)) {
+                tr.synced = false;
+                if (learned) eI.setPitch(0);
+                else { tr.style = 'eco'; tr.durMs = 0; }
+            }
         } else {
             d.cancelGlide(I);
             eI.setPitch(0);
@@ -204,7 +289,8 @@
         if (!d.isPlaying(I) || d.D[I].el.seeking || now < tr.holdUntil) return;
         const remain = (tr.t0 - now) / 1000;
         const rate = rateOf(I);
-        const stopAt = tr.synced ? 0.45 : tr.beatMs / 1000 + 0.15; // eco/corte: el cruce arranca un beat antes
+        // eco/corte: el cruce arranca un beat antes; tu mezcla sin sync, en el compás de entrada
+        const stopAt = tr.synced ? 0.45 : tr.style === 'learned' ? 0.3 : tr.beatMs / 1000 + 0.15;
         if (remain < stopAt) { endNudge(I); return; }
         const target = tr.entryPos - remain * rate;
         const err = d.pos(I) - target;
@@ -228,7 +314,66 @@
         engine.deck(I).playAt(rateOf(I));
     }
 
+    // Arranque en frío: medir cuánto tardó en sonar y ajustar para la próxima
+    function calibrate(now) {
+        const d = D();
+        if (!tr.coldStartAt || tr.coldMeasured || now - tr.coldStartAt <= 160 || !d.isPlaying(tr.I) || tr.seeks) return;
+        tr.coldMeasured = true;
+        const expected = tr.entryPos - ((tr.t0 - now) / 1000) * rateOf(tr.I);
+        const err = d.pos(tr.I) - expected; // negativo = sonó tarde
+        tr.coldErr = err;
+        if (Math.abs(err) < 0.06) { // un valor disparatado no se aprende
+            startLatency = clamp(startLatency - err * 0.5, 0.01, 0.15);
+            localStorage.setItem('dj_palooza_start_latency', startLatency.toFixed(4));
+        }
+    }
+
+    // Cuánto se escucha un deck (crossfader × fader)
+    function gainOf(id) {
+        const ed = engine.ready && engine.deck(id);
+        return ed ? engine.crossfaderGains()[side(id)] * ed.state.fader * ed.state.fader : 0;
+    }
+
+    // Tu mezcla aprendida: se toca medida en beats desde el compás de entrada
+    function stepLearned(now) {
+        const d = D();
+        const { O, I } = tr;
+        if (!d.isPlaying(O) && tr.phase === 'preroll') { abort('Se pausó el deck que sonaba'); return; }
+        if (!d.isPlaying(I) && !tr.waitStart) { abort('Se paró el tema que entraba'); return; }
+        // Si tocás algo de lo que maneja el piloto, la mezcla es tuya desde ahí
+        if (!tr.manual && tr.player.touched()) {
+            tr.manual = true;
+            status('CONTROL MANUAL: terminá la mezcla vos');
+        }
+        calibrate(now);
+        if (tr.phase === 'preroll') {
+            alignIncoming(now);
+            if (!tr.manual) tr.player.preroll(now);
+            if (now >= tr.t0) {
+                endNudge(I);
+                tr.phase = 'mix';
+                if (!tr.manual) tr.player.begin();
+            }
+            return;
+        }
+        const beat = (now - tr.t0) / tr.beatMs;
+        if (!tr.manual) tr.player.at(beat);
+        if (!tr.swapped && beat >= tr.swapBeat) tr.swapped = true;
+        const done = tr.manual ? (gainOf(O) < 0.02 || !d.isPlaying(O)) : beat >= tr.bars * 4;
+        if (done) finish();
+    }
+
+    function stepTail(now) {
+        const t = tail;
+        if (!t) return;
+        if (tr || !D().isPlaying(t.I) || t.player.touched()) { tail = null; return; }
+        const beat = (now - t.t0) / t.beatMs;
+        t.player.at(beat, { tail: true });
+        if (beat >= t.end) { t.player.endTail(); tail = null; }
+    }
+
     function stepTransition(now) {
+        if (tr.style === 'learned') { stepLearned(now); return; }
         const d = D();
         const { O, I } = tr;
         const eO = engine.deck(O), eI = engine.deck(I);
@@ -240,18 +385,7 @@
             tr.manual = true;
             status('CONTROL MANUAL: terminá la mezcla con el crossfader');
         }
-
-        // Arranque en frío: medir cuánto tardó en sonar y ajustar para la próxima
-        if (tr.coldStartAt && !tr.coldMeasured && now - tr.coldStartAt > 160 && d.isPlaying(I) && !tr.seeks) {
-            tr.coldMeasured = true;
-            const expected = tr.entryPos - ((tr.t0 - now) / 1000) * rateOf(I);
-            const err = d.pos(I) - expected; // negativo = sonó tarde
-            tr.coldErr = err;
-            if (Math.abs(err) < 0.06) { // un valor disparatado no se aprende
-                startLatency = clamp(startLatency - err * 0.5, 0.01, 0.15);
-                localStorage.setItem('dj_palooza_start_latency', startLatency.toFixed(4));
-            }
-        }
+        calibrate(now);
         if (tr.phase === 'preroll') {
             alignIncoming(now);
             if (tr.style === 'eco' || tr.style === 'corte') {
@@ -297,13 +431,23 @@
         const { O, I } = tr;
         endNudge(I);
         const eO = engine.deck(O), eI = engine.deck(I);
-        if (!tr.manual) setX(side(I));
+        const learned = tr.style === 'learned';
+        if (!tr.manual && !learned) setX(side(I));
         if (app().setDeckPlaying) app().setDeckPlaying(O, false); else d.D[O].el.pause();
         if (d.loopActive(O)) d.loopExit(O);
-        eO.toggleKill('low', false);
-        eO.setFilter(0);
-        eI.toggleKill('low', false);
-        eI.setFilter(0);
+        if (learned) {
+            // El que salió queda neutro; en el nuevo siguen tus ajustes del final de la mezcla
+            const pl = tr.player;
+            pl.finishOut();
+            if (tr.manual) pl.cleanupIn();
+            else if ((pl.tpl.tailBeats || 0) > 0) tail = { player: pl, I, t0: tr.t0, beatMs: tr.beatMs, end: tr.bars * 4 + pl.tpl.tailBeats * pl.scale };
+            else pl.endTail();
+        } else {
+            eO.toggleKill('low', false);
+            eO.setFilter(0);
+            eI.toggleKill('low', false);
+            eI.setFilter(0);
+        }
         if (tr.synced) {
             d.setSync(I, false);
             if (prefs.tempoReturn) d.glideToNative(I, 16 * d.deckGrid(I).bar);
@@ -325,11 +469,14 @@
         d.setSync(I, false);
         tr.waitStart = false;
         if (d.isPlaying(I) && !tr.manual) { if (app().setDeckPlaying) app().setDeckPlaying(I, false); else d.D[I].el.pause(); }
-        eI.toggleKill('low', false);
-        eI.setFilter(0);
-        engine.deck(O).toggleKill('low', false);
-        engine.deck(O).setFilter(0);
-        if (d.isPlaying(O)) setX(side(O));
+        if (tr.style === 'learned' && tr.player) tr.player.restore();
+        else {
+            eI.toggleKill('low', false);
+            eI.setFilter(0);
+            engine.deck(O).toggleKill('low', false);
+            engine.deck(O).setFilter(0);
+            if (d.isPlaying(O)) setX(side(O));
+        }
         tr = null;
         if (app().abortTransition) app().abortTransition();
         preparedFor = -2;
@@ -340,23 +487,53 @@
     // Acciones
     // -------------------------------------------------------------------------
     // MEZCLAR YA: en el próximo bloque de 4 compases (mínimo 1,2 s para preparar)
-    function mixNow() {
-        if (!engine.ready) return;
+    // onlyId: solo con esa mezcla aprendida (PROBAR); si no entra, no mezcla
+    function mixNow(opts = {}) {
+        if (!engine.ready) return false;
         const d = D();
-        if (tr) { status('Ya hay una mezcla en curso'); return; }
-        const p = computePlan();
-        if (!p || !p.tI) { status('No hay próximo tema cargado'); return; }
-        if (!d.isPlaying(p.O)) { status('Primero dale PLAY'); return; }
+        if (tr) { status('Ya hay una mezcla en curso'); return false; }
+        let p = computePlan();
+        if (!p || !p.tI) { status('No hay próximo tema cargado'); return false; }
+        if (!d.isPlaying(p.O)) { status('Primero dale PLAY'); return false; }
         const bi = d.barInfo(p.O);
         const beatSec = 60 / d.effectiveBpm(p.O);
+        const beatsToNext = unit => {
+            let b = unit - (((bi.beats % unit) + unit) % unit);
+            while (b * beatSec < 1.3) b += unit;
+            return b;
+        };
+        if (p.style === 'learned' || opts.onlyId) {
+            // Tu mezcla, desde el próximo bloque de 4 compases (si no entra en lo que queda, la automática)
+            const beatsTo = beatsToNext(16);
+            const q = computePlan({ startBar: Math.round((bi.beats + beatsTo) / 4) + 1 });
+            const ok = q && q.style === 'learned' && (!opts.onlyId || q.tpl.id === opts.onlyId);
+            if (ok) {
+                if (ext) releaseExtender(false);
+                return startTransition(q, performance.now() + beatsTo * beatSec * 1000);
+            }
+            if (opts.onlyId) return false;
+            p = computePlan({ builtIn: true });
+            if (!p || !p.tI) return false;
+        }
+        if (ext) releaseExtender(false);
         // Mezcla: al próximo bloque de 4 compases. Eco/corte: al próximo compás.
         const unit = p.style === 'eco' || p.style === 'corte' ? 4 : 16;
-        let beatsTo = unit - (((bi.beats % unit) + unit) % unit);
-        while (beatsTo * beatSec < 1.3) beatsTo += unit;
-        const t0 = performance.now() + beatsTo * beatSec * 1000;
-        if (ext) releaseExtender(false);
+        const t0 = performance.now() + beatsToNext(unit) * beatSec * 1000;
         const synced = p.style === 'mezcla' || p.style === 'filtro';
-        startTransition(p, t0, synced ? { bars: Math.min(p.bars || 8, 8) } : {});
+        return startTransition(p, t0, synced ? { bars: Math.min(p.bars || 8, 8) } : {});
+    }
+
+    // PROBAR (lista de tus mezclas): esa mezcla en el próximo bloque, o en el próximo pase del piloto
+    function tryMix(id) {
+        pinned = id;
+        learnCache = null;
+        if (tr) { status('Ya hay una mezcla en curso: la próxima va a ser esa'); return; }
+        const d = D();
+        const st = app().state ? app().state() : null;
+        if (st && d && d.isPlaying(st.activeDeck) && mixNow({ onlyId: id })) return;
+        status(st && d && d.isPlaying(st.activeDeck)
+            ? 'Esa mezcla no entra en lo que queda del tema: va en el próximo pase del piloto'
+            : 'La próxima mezcla del piloto va a ser esa');
     }
 
     function toggleExtender() {
@@ -397,6 +574,7 @@
         const d = D();
         if (!engine.ready || !d || !app().state) { render(); return; }
         if (tr) { stepTransition(now); render(); return; }
+        if (tail) stepTail(now);
         const st = app().state();
         const O = st.activeDeck, I = other(O);
 
@@ -465,8 +643,9 @@
             <button type="button" class="pl-btn" id="pl-skip" data-midi-id="pilot.skip" title="Saltear el próximo tema (queda para el final)"><i class="fa-solid fa-forward-step"></i> SALTAR</button>
             <div class="pl-status"><div class="pl-line1" id="pl-line1">—</div><div class="pl-line2" id="pl-line2"></div>
                 <div class="pl-progress"><div id="pl-fill"></div></div></div>
-            <label class="pl-opt" title="Estilo de mezcla (Automático elige por tempo y tono)">ESTILO <select id="pl-style">
-                <option value="auto">Automático</option><option value="mezcla">Mezcla larga</option><option value="filtro">Filtro</option>
+            <span class="pl-learn-slot" id="pl-learn-slot"></span>
+            <label class="pl-opt" title="Estilo de mezcla. Automático: por tempo y tono, o tu mezcla si aprendió una para un caso parecido. Como vos: siempre tu mezcla más parecida">ESTILO <select id="pl-style">
+                <option value="auto">Automático</option><option value="learned">Como vos</option><option value="mezcla">Mezcla larga</option><option value="filtro">Filtro</option>
                 <option value="eco">Eco</option><option value="corte">Corte</option></select></label>
             <label class="pl-opt" title="Largo de la mezcla en compases">COMP. <select id="pl-bars">
                 <option value="auto">Auto</option><option value="4">4</option><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></label>
@@ -482,6 +661,7 @@
         ui.skip.addEventListener('click', skipNext);
         const bindSel = (id, key, parse = v => v) => { const s = $(id); s.value = String(prefs[key]); s.addEventListener('change', () => { prefs[key] = parse(s.value); savePrefs(); }); };
         bindSel('pl-style', 'style');
+        $('pl-style').addEventListener('change', () => { learnCache = null; });
         bindSel('pl-bars', 'bars', v => (v === 'auto' ? 'auto' : parseInt(v)));
         bindSel('pl-extbars', 'extendBars', v => parseInt(v));
         const bindChk = (id, key) => { const c = $(id); c.checked = !!prefs[key]; c.addEventListener('change', () => { prefs[key] = c.checked; savePrefs(); }); };
@@ -519,20 +699,29 @@
         ui.ext.classList.toggle('active', !!ext);
         ui.now.classList.toggle('active', !!tr);
         let l1 = '', l2 = '', fill = 0;
+        const learning = !tr && learn() ? learn().recState() : null;
+        ui.host.classList.toggle('pl-learning', !!learning);
         if (tr) {
             const now = performance.now();
+            const mine = tr.style === 'learned';
             if (tr.phase === 'preroll') {
                 const s = Math.max(0, (tr.t0 - now) / 1000);
                 l1 = `${STYLE_NAMES[tr.style]} → ${tr.title}`;
-                l2 = `entra en ${Math.ceil(s / (tr.beatMs / 1000))} beats${tr.synced ? ' · sincronizado' : ''}`;
+                l2 = `entra en ${Math.ceil(s / (tr.beatMs / 1000))} beats${tr.synced ? ' · sincronizado' : ''}${mine ? ` · ${tr.tplText}` : ''}`;
             } else if (tr.phase === 'cut') {
                 l1 = `${STYLE_NAMES[tr.style]} → ${tr.title}`; l2 = '¡AHORA!'; fill = 1;
             } else {
-                fill = clamp((now - tr.t0) / tr.durMs, 0, 1);
-                const barNow = Math.min(tr.bars, Math.floor(fill * tr.bars) + 1);
-                l1 = `MEZCLANDO ${barNow}/${tr.bars} → ${tr.title}`;
-                l2 = tr.manual ? 'control manual' : (tr.swapped ? 'graves del tema nuevo' : `cambio de graves en el compás ${tr.bars / 2 + 1}`);
+                fill = clamp((now - tr.t0) / Math.max(1, tr.durMs), 0, 1);
+                const bars = Math.max(1, Math.round(tr.bars));
+                const barNow = Math.min(bars, Math.floor(fill * bars) + 1);
+                l1 = `${mine ? 'COMO VOS' : 'MEZCLANDO'} ${barNow}/${bars} → ${tr.title}`;
+                l2 = tr.manual ? 'control manual'
+                    : mine ? `tu mezcla: ${tr.tplText}`
+                        : (tr.swapped ? 'graves del tema nuevo' : `cambio de graves en el compás ${tr.bars / 2 + 1}`);
             }
+        } else if (learning) {
+            l1 = '● APRENDIENDO TU MEZCLA';
+            l2 = learning.text;
         } else if (ext) {
             const L = d && d.loopActive(ext.deck);
             l1 = ext.auto ? 'IMPROVISACIÓN (EXTENDER automático)' : 'EXTENDIDO: la frase se repite sin cortes';
@@ -541,7 +730,8 @@
             const gO = d.deckGrid(plan.O);
             const target = plan.style === 'eco' || plan.style === 'corte' ? plan.exitPos : plan.mixStartPos;
             const bars = (target - d.pos(plan.O)) / gO.bar;
-            l1 = `${prefs.enabled ? 'Próxima' : 'Manual · próxima'}: ${STYLE_NAMES[plan.style]}${plan.bars ? ` ${plan.bars} comp.` : ''} → ${plan.tI.title}`;
+            const nb = plan.style === 'learned' ? (plan.bars < 1 ? 0 : Math.max(1, Math.round(plan.bars))) : plan.bars;
+            l1 = `${prefs.enabled ? 'Próxima' : 'Manual · próxima'}: ${STYLE_NAMES[plan.style]}${nb ? ` ${nb} comp.` : ''} → ${plan.tI.title}`;
             l2 = bars > 0 ? `en ${Math.ceil(bars)} compases (compás ${plan.style === 'eco' || plan.style === 'corte' ? plan.exitBar : plan.mixStartBar})` : 'pasada la salida: MEZCLAR YA';
         } else {
             l1 = prefs.enabled ? 'Piloto listo' : 'Piloto apagado';
@@ -554,11 +744,23 @@
     }
 
     window.djPilot = {
-        prefs, mixNow, toggleExtender, skipNext, setEnabled,
+        prefs, mixNow, toggleExtender, skipNext, setEnabled, tryMix, context,
+        say: status,
         isEnabled: () => prefs.enabled,
         transition: () => tr, plan: () => plan, extending: () => !!ext,
+        // El piloto está moviendo el mezclador (mezcla o ajustes del final de una mezcla tuya)
+        automating: () => !!tr || !!tail,
+        tail: () => tail,
         // Deck que conviene seguir en la tablatura: el que entra apenas toma los graves
         focus: () => (tr ? (tr.swapped || tr.phase === 'cut' ? tr.I : tr.O) : null)
     };
-    document.addEventListener('DOMContentLoaded', () => { build(); setInterval(tick, 40); });
+    // Tu mezcla se toca con un paso más fino (los cortes caen justos en el beat)
+    function fastTick() {
+        if (!engine.ready) return;
+        const now = performance.now();
+        if (tr && tr.style === 'learned' && tr.phase === 'mix') stepLearned(now);
+        else if (tail && !tr) stepTail(now);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => { build(); setInterval(tick, 40); setInterval(fastTick, 16); });
 })();

@@ -48,6 +48,7 @@ entrada justo cuando el que sale llega a su compás de salida, siempre en frases
   - **ECO:** si los BPM están muy lejos, el que sale se va con un eco a tempo y el otro entra en el
     compás justo, a su tempo.
   - **CORTE:** cambio seco en el compás (manual).
+  - **COMO VOS:** repite tus mezclas (ver abajo).
 - **Opciones:** COMP. (largo de la mezcla), EXT. (compases del EXTENDER), SEGUIR (al terminar el
   setlist agrega temas compatibles), GRAVES (intercambio de graves a mitad de la mezcla), TEMPO
   (después de la mezcla vuelve despacio al tempo original del tema).
@@ -58,6 +59,40 @@ entrada justo cuando el que sale llega a su compás de salida, siempre en frases
 - **Tomar el control:** si movés el crossfader durante una mezcla, el piloto te la deja a vos.
 - Los temas *Parties* se estiran solos ×4 para improvisar; *Animals* es la explosión del show.
 - Si la salida del CSV cae después del final del archivo, usa la salida analizada o el último compás.
+
+## El piloto aprende tus mezclas
+
+Mezclá a mano (con el WeGO3 o en pantalla, con el piloto apagado) y el piloto aprende cómo lo
+hacés, sin explicarle nada. Después la repite él.
+
+- **APRENDER** (prendido de entrada): mientras mezclás, la línea del piloto dice
+  *● APRENDIENDO TU MEZCLA*. Graba desde el compás en el que empieza a escucharse el que entra
+  hasta que el que sale deja de escucharse, más lo que sigas tocando en el que quedó (hasta 8
+  compases). Todo queda medido en beats, no en segundos:
+  - crossfader, faders, EQ, kills, filtro, eco, reverb y loops;
+  - cuántos compases antes de la salida arrancaste;
+  - desde qué compás entró el otro;
+  - si estaban sincronizados.
+
+  Los dos temas tienen que estar analizados. Si los dos suenan juntos más de 64 compases, no se
+  guarda.
+- **Cómo la usa:**
+  - Con ESTILO **Como vos**, en cada pase usa tu mezcla más parecida: compara la diferencia de
+    BPM, las tonalidades y la energía, y si ya mezclaste ese mismo par, usa esa.
+  - Con **Automático** la usa solo si se parece bastante; si no, mezcla a su manera.
+  - Si tenés varias parecidas, las va rotando. Si no entra en lo que queda del tema, la hace a
+    la mitad o a un cuarto del largo.
+- **Cómo la repite:** el que sale se mueve relativo a como estaba (si lo tenías más bajo, sigue
+  más bajo); el que entra hace exactamente lo tuyo, en el mismo beat, con la misma precisión de
+  entrada y fase que las mezclas automáticas.
+- **Tomar el control:** si tocás algo de lo que está moviendo, te deja la mezcla a vos.
+- **MIS MEZCLAS** (el birrete con el número, al lado de APRENDER): la lista de lo aprendido, con
+  un resumen como *8 comp. · crossfader · graves en el compás 5*.
+  - **PROBAR** la hace ya, en el próximo bloque de 4 compases (anda con el piloto apagado).
+  - El tilde decide si el piloto la puede usar.
+  - El tacho la olvida (dos clics).
+- Lo que mezcla el piloto no se aprende. Las mezclas se guardan en `library.db`, así que después
+  de actualizar hay que reiniciar `server.py`; si no, la lista lo avisa.
 
 ## Bajo en vivo
 
@@ -171,6 +206,7 @@ sin tocar su base interna. Los botones están en la barra lateral de la bibliote
 | Mixer | `mixer-ui.js` |
 | Setlist, transporte, flujo del show, notas | `app.js` |
 | Piloto automático | `autopilot.js` |
+| El piloto aprende tus mezclas (grabación, elección y reproducción) | `mix-learn.js` |
 | Pioneer DDJ-WeGO3 (mapa, luces, toma suave, monitor) | `controller.js` |
 | MIDI LEARN | `midi-learn.js` |
 | HUD de bajo, tablaturas y hoja para imprimir | `bass-ui.js` |

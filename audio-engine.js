@@ -104,7 +104,8 @@
                 killHi: false, killMid: false, killLow: false,
                 filter: 0, fader: 1, cue: false,
                 pitch: 0, pitchRange: 8, keylock: true,
-                bass: engine.state.bassMode || 'normal', echo: false, reverb: false
+                bass: engine.state.bassMode || 'normal', echo: false, reverb: false,
+                echoTime: 0.5, echoFb: 0.55
             };
             // Si el deck ya tenía cargado un archivo de stems antes de crear el motor
             const sg = parseFloat(mediaEl.dataset.stemsGain);
@@ -306,8 +307,12 @@
                 // Con el eco ya sonando se desliza el tiempo para no cortar la cola
                 if (this.state.echo) this.echoDelay.delayTime.setTargetAtTime(clamp(time, 0.02, 3.9), t, 0.05);
                 else { this.echoDelay.delayTime.cancelScheduledValues(t); this.echoDelay.delayTime.setValueAtTime(clamp(time, 0.02, 3.9), t); }
+                this.state.echoTime = clamp(time, 0.02, 3.9);
             }
-            if (feedback !== undefined) smoothSet(this.echoFb.gain, clamp(feedback, 0, 0.9), ctx, 0.02);
+            if (feedback !== undefined) {
+                smoothSet(this.echoFb.gain, clamp(feedback, 0, 0.9), ctx, 0.02);
+                this.state.echoFb = clamp(feedback, 0, 0.9);
+            }
             this.state.echo = !!on;
             smoothSet(this.echoSend.gain, on ? 1 : 0, ctx, 0.006);
             this.engine._emit('change', { deck: this.id, param: 'echo' });

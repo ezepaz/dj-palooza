@@ -134,6 +134,8 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
             return self._json({'tracks': library.list_tracks(), 'musicDirs': MUSIC_DIRS})
         if path == '/api/playlists':
             return self._json({'playlists': library.list_playlists()})
+        if path == '/api/mixes':
+            return self._json({'mixes': library.list_mixes()})
         if path == '/api/analyze/status':
             return self._json(library.analysis_queue.get_status())
         if path == '/api/rekordbox/export':
@@ -234,6 +236,14 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
             return self._json(library.save_playlist(data))
         if path == '/api/playlists/delete':
             library.delete_playlist(data['id'])
+            return self._json({'ok': True})
+        # Mezclas aprendidas: el piloto repite las que hiciste a mano
+        if path == '/api/mixes':
+            return self._json(library.save_mix(data))
+        if path == '/api/mixes/update':
+            return self._json(library.set_mix_enabled(data['id'], bool(data.get('enabled', True))))
+        if path == '/api/mixes/delete':
+            library.delete_mix(data['id'])
             return self._json({'ok': True})
         if path == '/api/rekordbox/import':
             if not data.get('xml'):
@@ -359,6 +369,9 @@ def setlist_ids():
 class ThreadingSimpleServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # La página pide muchas cosas a la vez al cargar (audio, stems, API): con la cola de 5 por
+    # defecto, Windows rechaza conexiones cuando se llena
+    request_queue_size = 64
 
 
 if __name__ == "__main__":
