@@ -1,6 +1,12 @@
 // =============================================================================
-// DJ PALOOZA — Decks: formas de onda, beatgrid, SYNC, hot cues, loops y nudge
+// DJ PALOOZA — Decks: formas de onda, beatgrid, SYNC, hot cues, loops, saltos y FX
 // Usa el análisis de la biblioteca (library.py) y el motor (audio-engine.js).
+//
+// Loops sin cortes: con el looper (loop-worklet.js) el loop se repite desde la
+// grabación del propio deck con precisión de muestra. El reproductor <audio>
+// sigue "en sombra" (silenciado) la posición virtual del loop, así al salir el
+// tema continúa exacto. Sin looper, o si la grabación no está completa (recién
+// saltaste o pausaste), esa vuelta se hace saltando con el reproductor.
 // =============================================================================
 
 (function () {
@@ -9,26 +15,59 @@
     const engine = window.djEngine;
     const DECK_COLORS = { A: [236, 72, 153], B: [6, 182, 212] };
     const CUE_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#3b82f6', '#a855f7', '#ec4899'];
+    const SECTION_COLORS = { INTRO: '#64748b', GROOVE: '#22c55e', BREAK: '#3b82f6', SUBIDA: '#f59e0b', DROP: '#ef4444', OUTRO: '#64748b' };
     const ZOOMS = [4, 6, 8, 12, 16, 24, 32];
     const LOOP_BARS = [1, 2, 4, 8, 16, 32];
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
     const wrapHalf = x => x - Math.round(x); // a (-0.5, 0.5]
 
+    // Looper
+    const WL_BIAS = 0.015;      // s: la vuelta arranca apenas pasado el borde (margen del mapeo)
+    const CONT_MARGIN = 0.006;  // s: margen sobre el punto desde el que la grabación es continua
+    const EXIT_XF = 512;        // cuadros del fundido de salida (igual que el worklet)
+    const LOOPER_MAX = 68;      // s: loops más largos usan el salto del reproductor
+
     let zoomIdx = Number(localStorage.getItem('dj_palooza_zoom') || 2);
     let quantize = localStorage.getItem('dj_palooza_quantize') !== '0';
+    let jumpBars = Number(localStorage.getItem('dj_palooza_jump') || 4);
 
-    const analysisCache = new Map(); // libId -> { info, wf, wfRate } | Promise
+    const analysisCache = new Map(); // libId -> { info, wf, wfRate }
 
     function makeDeck(id) {
         return {
             id, el: null, track: null, libId: null, info: null, wf: null, wfRate: 100,
-            cues: [], cuePoint: 0, loop: null, sync: false, nudge: 0, glide: null,
-            overview: null, loadToken: 0, errEma: 0, ui: {}
+            cues: [], cuePoint: 0, loop: null, loopIn: null, sync: false, nudge: 0, glide: null,
+            overview: null, loadToken: 0, errEma: 0, ui: {},
+            // looper
+            // contPos: posición del tema desde la que el deck sonó de corrido (null = desde ahora)
+            // contFrame: además, no antes de este cuadro (después de salir de un loop)
+            map: null, contPos: null, contFrame: 0, wl: null
         };
     }
     const D = { A: makeDeck('A'), B: makeDeck('B') };
     const other = id => (id === 'A' ? 'B' : 'A');
     const app = () => window.djApp || {};
+    const sr = () => engine.sampleRate;
+
+    // -------------------------------------------------------------------------
+    // Posición (virtual si el loop sin cortes está sonando)
+    // -------------------------------------------------------------------------
+    function wlPos(d, f) {
+        const wl = d.wl;
+        if (!wl || f < wl.at) return null;
+        return wl.p0 + (((f - wl.at) % wl.len) / sr()) * wl.r;
+    }
+    function pos(id) {
+        const d = D[id];
+        if (!d.el || !d.el.src) return 0;
+        if (d.wl && engine.ready) {
+            const v = wlPos(d, engine.frameNow());
+            if (v !== null) return v;
+        }
+        return d.el.currentTime;
+    }
+    const isPlaying = id => !!(D[id].el && !D[id].el.paused && D[id].el.src);
+    const hasTrack = id => !!(D[id].el && D[id].el.src);
 
     // -------------------------------------------------------------------------
     // Datos de tempo / grilla
@@ -64,16 +103,21 @@
     function effectiveBpm(id) { return deckGrid(id).bpm * baseRate(id); }
     function beatPos(id, t) {
         const g = deckGrid(id);
-        return ((t === undefined ? D[id].el.currentTime : t) - g.offset) / g.beat;
+        return ((t === undefined ? pos(id) : t) - g.offset) / g.beat;
+    }
+    // Compás actual (1 = primer compás del grid) y beat dentro del compás (0..3)
+    function barInfo(id, t) {
+        const b = beatPos(id, t);
+        const bar = Math.floor(b / 4) + 1;
+        return { bar, beat: Math.floor(b - (bar - 1) * 4), frac: b - Math.floor(b), beats: b };
     }
     function snapBeat(id, t, mode = 'round') {
         if (!quantize) return t;
         const g = deckGrid(id);
         const b = (t - g.offset) / g.beat;
-        const n = mode === 'floor' ? Math.floor(b + 1e-3) : Math.round(b);
+        const n = mode === 'floor' ? Math.floor(b + 1e-3) : mode === 'ceil' ? Math.ceil(b - 1e-3) : Math.round(b);
         return Math.max(0, g.offset + n * g.beat);
     }
-    const isPlaying = id => !!(D[id].el && !D[id].el.paused && D[id].el.src);
 
     // -------------------------------------------------------------------------
     // Análisis y forma de onda
@@ -119,10 +163,10 @@
 
     function onSourceLoaded(id) {
         const d = D[id];
-        const track = app().deckTrack ? app().deckTrack(id) : (window.getDeckTrack ? window.getDeckTrack(id) : null);
+        const track = app().deckTrack ? app().deckTrack(id) : null;
         const libId = libIdFor(track);
         d.track = track;
-        d.loop = null;
+        resetLoop(d);
         if (libId !== d.libId || !d.info) {
             d.libId = libId;
             loadAnalysis(d);
@@ -135,28 +179,76 @@
     // -------------------------------------------------------------------------
     function togglePlay(id) {
         const d = D[id];
-        if (!d.el || !d.el.src) { flash(`Deck ${id} sin tema cargado`); return; }
+        if (!hasTrack(id)) { flash(`Deck ${id} sin tema cargado`); return; }
         if (app().setDeckPlaying) app().setDeckPlaying(id, d.el.paused);
         else d.el.paused ? d.el.play() : d.el.pause();
     }
 
     function cuePress(id) {
         const d = D[id];
-        if (!d.el || !d.el.src) return;
+        if (!hasTrack(id)) return;
         if (!d.el.paused) {
             seek(id, d.cuePoint);
             if (app().setDeckPlaying) app().setDeckPlaying(id, false); else d.el.pause();
         } else {
-            d.cuePoint = snapBeat(id, d.el.currentTime);
+            d.cuePoint = snapBeat(id, pos(id));
             seek(id, d.cuePoint);
         }
     }
 
-    function seek(id, t) {
+    // Salto del usuario (o de SYNC): corta el loop sin cortes si estaba sonando
+    // Un salto con el deck sonando tarda en concretarse (fundido + búsqueda del navegador).
+    // Con compensate, el destino se adelanta lo que tarda: así la fase cae justa.
+    // El retardo se mide solo en cada salto y se recuerda.
+    let seekLag = clamp(parseFloat(localStorage.getItem('dj_palooza_seek_lag')) || 0.04, 0, 0.15);
+    function seek(id, t, { keepLoop = false, compensate = false } = {}) {
         const d = D[id];
-        if (!d.el || !d.el.src) return;
+        if (!hasTrack(id)) return;
         const dur = d.el.duration || (d.info && d.info.duration) || 0;
-        d.el.currentTime = clamp(t, 0, dur ? dur - 0.05 : t);
+        const lim = v => clamp(v, 0, dur ? dur - 0.05 : v);
+        if (d.wl) stopWorklet(d, false);
+        if (d.loop && !keepLoop && (lim(t) < d.loop.start - 0.01 || lim(t) > d.loop.end + 0.01)) d.loop = null;
+        const ed = engine.ready && engine.deck(id);
+        const playing = isPlaying(id);
+        const tCall = performance.now();
+        const apply = () => {
+            let target = t;
+            if (compensate && playing) target += ((performance.now() - tCall) / 1000 + seekLag) * d.el.playbackRate;
+            target = lim(target);
+            d.el.currentTime = target;
+            if (compensate && playing) measureSeek(d, target);
+        };
+        if (ed && playing) ed.declickSeek(apply);
+        else apply();
+    }
+    function measureSeek(d, target) {
+        const tag = d.seekTag = (d.seekTag || 0) + 1;
+        const tS = performance.now(), r0 = d.el.playbackRate;
+        let tries = 0;
+        const check = () => {
+            if (d.seekTag !== tag || d.el.paused || d.wl || d.nudge) return;
+            if (d.el.seeking) { if (++tries < 4) setTimeout(check, 80); return; }
+            if (Math.abs(d.el.playbackRate - r0) > 0.002) return; // la velocidad cambió: no se mide
+            const lag = (performance.now() - tS) / 1000 - (d.el.currentTime - target) / r0;
+            if (lag < -0.02 || lag > 0.3) return;
+            seekLag = clamp(seekLag * 0.7 + lag * 0.3, 0, 0.15);
+            try { localStorage.setItem('dj_palooza_seek_lag', seekLag.toFixed(4)); } catch (e) { }
+        };
+        setTimeout(check, 140);
+    }
+
+    // Salto de N compases manteniendo la fase (con loop activo, mueve el loop)
+    function beatJump(id, bars) {
+        const d = D[id];
+        if (!hasTrack(id)) return;
+        const g = deckGrid(id);
+        const dt = bars * g.bar;
+        if (d.loop) {
+            const L = d.loop;
+            d.loop = { start: Math.max(0, L.start + dt), end: Math.max(g.bar / 4, L.end + dt), bars: L.bars, phrase: L.phrase };
+        }
+        seek(id, pos(id) + dt, { keepLoop: true, compensate: true });
+        updateButtons();
     }
 
     // ---- SYNC ----
@@ -174,12 +266,12 @@
 
     // Lleva el deck esclavo a la misma fase de beat (o de compás) que el maestro
     function alignPhase(slave, master, bars = false) {
-        if (!D[slave].el || !D[master].el) return;
+        if (!hasTrack(slave) || !hasTrack(master)) return;
         const unit = bars ? 4 : 1;
         const pm = beatPos(master) / unit;
         const ps = beatPos(slave) / unit;
         const diff = wrapHalf(pm - ps) * unit; // en beats
-        seek(slave, D[slave].el.currentTime + diff * deckGrid(slave).beat);
+        seek(slave, pos(slave) + diff * deckGrid(slave).beat, { keepLoop: true, compensate: true });
     }
 
     function toggleSync(id) {
@@ -188,7 +280,12 @@
         if (d.sync) {
             cancelGlide(id);
             if (!matchTempo(id, other(id))) { d.sync = false; }
-            else if (isPlaying(other(id)) && isPlaying(id)) alignPhase(id, other(id));
+            else if (isPlaying(other(id)) && isPlaying(id)) {
+                // Desfasajes chicos se corrigen con la velocidad, sin saltos
+                const errBeats = wrapHalf(beatPos(other(id)) - beatPos(id));
+                if (Math.abs(errBeats * deckGrid(id).beat / baseRate(id)) > 0.05) alignPhase(id, other(id));
+                d.errEma = 0;
+            }
         } else {
             restoreRate(id);
         }
@@ -197,13 +294,13 @@
 
     function restoreRate(id) {
         const d = D[id];
-        if (d.el) d.el.playbackRate = baseRate(id);
+        if (d.el && !d.wl && engine.ready) engine.deck(id).playAt(baseRate(id));
     }
 
-    // Corrección continua de fase mientras SYNC está activo (o durante el automix)
+    // Corrección continua de fase mientras SYNC está activo (o durante el piloto automático)
     function followTick(id) {
         const d = D[id], m = other(id);
-        if (!d.sync || d.nudge || !isPlaying(id) || !isPlaying(m) || !D[m].track) return;
+        if (!d.sync || d.nudge || d.wl || !isPlaying(id) || !isPlaying(m) || !D[m].track || d.el.seeking) return;
         // Tempo: seguir al maestro si cambia su pitch
         const target = effectiveBpm(m) / deckGrid(id).bpm;
         if (Math.abs(target - baseRate(id)) > 0.0004) matchTempo(id, m);
@@ -217,12 +314,22 @@
             return;
         }
         const e = d.errEma;
-        const corr = Math.abs(e) < 0.004 ? 0 : clamp(e * 0.9, -0.025, 0.025);
+        // Mientras el deck casi no se escucha (entrando en una mezcla) corrige más rápido
+        const quiet = deckGain(id) < 0.15;
+        const lim = quiet ? 0.1 : 0.025;
+        const corr = Math.abs(e) < 0.0015 ? 0 : clamp(e * (quiet ? 2.5 : 1.2), -lim, lim);
         const rate = baseRate(id) * (1 + corr);
-        if (Math.abs(d.el.playbackRate - rate) > 0.0002) d.el.playbackRate = rate;
+        if (Math.abs(d.el.playbackRate - rate) > 0.0002) engine.deck(id).playAt(rate);
     }
 
-    // Vuelta gradual al tempo original del tema (después de un automix sincronizado)
+    // Ganancia con la que se escucha el deck en el master (crossfader × fader)
+    function deckGain(id) {
+        if (!engine.ready) return 1;
+        const ed = engine.deck(id);
+        return engine.crossfaderGains()[id === 'A' ? 0 : 1] * (ed ? ed.state.fader : 1);
+    }
+
+    // Vuelta gradual al tempo original del tema (después de una mezcla sincronizada)
     function glideToNative(id, seconds) {
         cancelGlide(id);
         const ed = engine.ready && engine.deck(id);
@@ -240,13 +347,14 @@
         if (D[id].glide) { clearInterval(D[id].glide); D[id].glide = null; }
     }
 
-    // ---- Nudge (pitch bend momentáneo) ----
-    function nudgeStart(id, dir) {
+    // ---- Nudge / jog (pitch bend momentáneo) ----
+    function nudgeStart(id, dir, amount = 0.04) {
         const d = D[id];
         if (!d.el) return;
+        if (d.wl) stopWorklet(d, true);
         d.nudge = dir;
-        d.el.playbackRate = baseRate(id) * (1 + 0.04 * dir);
-        if (!isPlaying(id)) seek(id, d.el.currentTime + dir * 0.01); // parado: micro-desplazamiento
+        if (engine.ready) engine.deck(id).playAt(baseRate(id) * (1 + amount * dir));
+        if (!isPlaying(id)) seek(id, pos(id) + dir * 0.01, { keepLoop: true }); // parado: micro-desplazamiento
     }
     function nudgeEnd(id) {
         const d = D[id];
@@ -258,17 +366,16 @@
     // ---- Hot cues ----
     function hotCue(id, slot, erase) {
         const d = D[id];
-        if (!d.el || !d.el.src) return;
+        if (!hasTrack(id)) return;
         const existing = d.cues.find(c => c.slot === slot);
         if (erase) {
             if (!existing) return;
             d.cues = d.cues.filter(c => c.slot !== slot);
         } else if (existing) {
             seek(id, existing.time);
-            if (d.loop && (existing.time < d.loop.start || existing.time > d.loop.end)) d.loop = null;
             return;
         } else {
-            d.cues.push({ slot, time: snapBeat(id, d.el.currentTime), color: CUE_COLORS[slot] });
+            d.cues.push({ slot, time: snapBeat(id, pos(id)), color: CUE_COLORS[slot] });
         }
         renderPads(d);
         saveCues(d);
@@ -285,33 +392,244 @@
         }).catch(() => flash('No se pudieron guardar los hot cues'));
     }
 
-    // ---- Loops ----
+    // -------------------------------------------------------------------------
+    // Loops
+    // -------------------------------------------------------------------------
+    function setLoop(id, start, end, bars, extra = {}) {
+        const d = D[id];
+        if (d.wl) requestExit(d, false);
+        d.loop = Object.assign({ start, end, bars }, extra);
+        updateButtons();
+        return d.loop;
+    }
+
     function loopBars(id, bars) {
         const d = D[id];
-        if (!d.el || !d.el.src) return;
-        if (d.loop && d.loop.bars === bars) { d.loop = null; updateButtons(); return; }
+        if (!hasTrack(id)) return;
+        if (d.loop && d.loop.bars === bars && !d.loop.phrase) { loopExit(id); return; }
         const g = deckGrid(id);
-        const t = d.el.currentTime;
-        const start = d.loop ? d.loop.start : snapBeat(id, t, 'floor');
-        d.loop = { start, end: start + bars * g.bar, bars };
+        const start = d.loop ? d.loop.start : snapBeat(id, pos(id), 'floor');
+        setLoop(id, start, start + bars * g.bar, bars);
+    }
+
+    // Loop de la frase actual (bloque de N compases sobre el grid): lo usa EXTENDER
+    function phraseLoop(id, bars = 16) {
+        if (!hasTrack(id)) return null;
+        const g = deckGrid(id);
+        const barIdx = Math.max(0, Math.floor((pos(id) - g.offset) / g.bar + 1e-6));
+        const startBar = Math.floor(barIdx / bars) * bars;
+        const start = g.offset + startBar * g.bar;
+        return setLoop(id, start, start + bars * g.bar, bars, { phrase: true });
+    }
+
+    function loopInPress(id) {
+        if (!hasTrack(id)) return;
+        D[id].loopIn = snapBeat(id, pos(id));
+        flash(`Deck ${id}: LOOP IN marcado`);
         updateButtons();
     }
-    function loopExit(id) { D[id].loop = null; updateButtons(); }
+    function loopOutPress(id) {
+        const d = D[id];
+        if (!hasTrack(id) || d.loopIn === null) return;
+        const g = deckGrid(id);
+        const end = snapBeat(id, pos(id));
+        if (end - d.loopIn < g.beat / 4) { flash('El LOOP OUT tiene que ir después del IN'); return; }
+        setLoop(id, d.loopIn, end, Math.round(((end - d.loopIn) / g.bar) * 100) / 100);
+        d.loopIn = null;
+    }
+
+    function loopExit(id, atBoundary = false) {
+        const d = D[id];
+        if (d.wl) requestExit(d, atBoundary);
+        else d.loop = null;
+        updateButtons();
+    }
+
     function loopResize(id, factor) {
         const d = D[id];
         if (!d.loop) return;
         const bars = clamp(d.loop.bars * factor, 0.25, 64);
-        d.loop = { start: d.loop.start, end: d.loop.start + bars * deckGrid(id).bar, bars };
+        setLoop(id, d.loop.start, d.loop.start + bars * deckGrid(id).bar, bars);
+    }
+
+    function resetLoop(d) {
+        if (d.wl && engine.ready) engine.deck(d.id).loopCmd({ type: 'reset' });
+        d.wl = null; d.loop = null; d.loopIn = null; d.map = null;
+        d.contPos = null; d.contFrame = 0;
+    }
+
+    // Discontinuidad (salto, pausa, cambio de tempo): la grabación vale desde resumePos.
+    // Se guarda como posición del tema y se pasa a cuadros con el mapeo del momento,
+    // así el control no depende del reloj inestable justo después de un salto.
+    function markDisc(d, resumePos) {
+        d.contPos = resumePos === undefined ? null : resumePos;
+        d.contFrame = 0;
+    }
+
+    // Arma la vuelta sin cortes cuando falta poco para el final del loop
+    function armWorklet(d) {
+        const L = d.loop;
+        if (!L || d.wl || !engine.looperReady || !isPlaying(d.id) || !d.map || d.el.seeking || d.nudge) return;
+        const SR = sr(), f = engine.frameNow(), r = d.map.r;
+        const lenT = L.end - L.start;
+        if (lenT <= 0 || lenT / r > LOOPER_MAX) return;
+        const len = Math.round((lenT / r) * SR);
+        const at = Math.round(d.map.f + ((L.end - d.map.p) / r + WL_BIAS) * SR);
+        const lead = at - f;
+        if (lead > 0.9 * SR || lead < 0.035 * SR) return;
+        const from = at - len;
+        const contF = Math.max(d.contFrame || 0, Math.round(d.map.f + ((d.contPos - d.map.p) / r + CONT_MARGIN) * SR));
+        if (from < contF) return; // la grabación de esta vuelta no está completa
+        const p0 = d.map.p + ((from - d.map.f) / SR) * r;
+        d.wl = { from, len, at, r, p0, loopRef: L, exitAt: null, exitSent: false, exitNow: false, err: 1, seekHold: 0 };
+        engine.deck(d.id).loopCmd({ type: 'loop', from, len, at });
+    }
+
+    // Vuelta del loop saltando con el reproductor (sin looper o sin grabación completa).
+    // El salto se adelanta lo que tarda en concretarse (así la vuelta cae en fase) y aterriza
+    // un poquito antes del inicio del loop: la grabación de la pasada siguiente queda
+    // completa y desde ahí las vueltas son sin cortes.
+    const LOOP_PREROLL = 0.05; // s
+    function seekLoopTick(d) {
+        const L = d.loop;
+        if (!L || d.wl || !isPlaying(d.id) || d.el.seeking) return;
+        const t = d.el.currentTime, r = d.el.playbackRate || 1;
+        const len = L.end - L.start;
+        if (len <= 0) return;
+        const early = Math.min(len * 0.5, LOOP_PREROLL + seekLag * r);
+        if (t < L.end - early) return;
+        if (t > L.end + 0.1) { seek(d.id, L.start + ((t - L.end) % len), { keepLoop: true }); return; }
+        seek(d.id, t - len, { keepLoop: true, compensate: true });
+    }
+
+    // El reproductor sigue (silenciado) la posición virtual del loop
+    function shadowTick(d) {
+        const wl = d.wl;
+        const SR = sr(), f = engine.frameNow(), el = d.el;
+        if (f < wl.at) return;
+        const ed = engine.deck(d.id);
+        // Si cambia el tempo del deck (pitch, SYNC), el loop grabado ya no sirve
+        if (Math.abs(ed.getRate() - wl.r) > 0.0002) { stopWorklet(d, true); return; }
+        let target;
+        if (wl.exitAt !== null && f >= wl.exitAt - wl.len) target = wl.p0 + ((f - (wl.exitAt - wl.len)) / SR) * wl.r;
+        else target = wl.p0 + (((f - wl.at) % wl.len) / SR) * wl.r;
+        const now = performance.now();
+        if (!el.seeking && now >= wl.seekHold) {
+            const err = el.currentTime - target;
+            if (Math.abs(err) > 0.2) {
+                el.currentTime = target + 0.07 * wl.r; // compensa la demora del salto
+                wl.seekHold = now + 220;
+                wl.err = 1;
+            } else {
+                wl.err = err;
+                const rate = wl.r * (1 - clamp(err * 4, -0.06, 0.06));
+                if (Math.abs(el.playbackRate - rate) > 0.0001) ed.playAt(rate);
+            }
+        }
+        // Salida inmediata pedida: se hace apenas el reproductor está alineado
+        if (wl.exitNow && (Math.abs(wl.err) < 0.012 || now > wl.exitDeadline)) {
+            const at = f + Math.round(0.03 * SR);
+            ed.loopCmd({ type: 'exit', at });
+            finishExit(d, at);
+            return;
+        }
+        // Salida en el borde del loop
+        if (wl.exitAt !== null && !wl.exitSent && f >= wl.exitAt - 0.09 * SR) {
+            if (Math.abs(wl.err) < 0.015) {
+                ed.loopCmd({ type: 'exit', at: wl.exitAt });
+                wl.exitSent = true;
+            } else {
+                wl.exitAt += wl.len; // todavía no está alineado: una vuelta más
+            }
+        }
+        if (wl.exitSent && f >= wl.exitAt + EXIT_XF) finishExit(d, wl.exitAt);
+    }
+
+    function finishExit(d, atFrame) {
+        const wl = d.wl;
+        d.wl = null;
+        if (!wl || d.loop === wl.loopRef) d.loop = null; // un loop nuevo armado mientras tanto se conserva
+        if (wl && d.el && !d.sync && engine.ready) engine.deck(d.id).playAt(wl.r);
+        d.map = null;
+        d.contPos = null;
+        d.contFrame = Math.round(atFrame + EXIT_XF + CONT_MARGIN * sr());
         updateButtons();
     }
-    function loopTick(id) {
-        const d = D[id];
-        if (!d.loop || !d.el) return;
-        const t = d.el.currentTime;
-        if (t >= d.loop.end - 0.004) {
-            const len = d.loop.end - d.loop.start;
-            d.el.currentTime = d.loop.start + Math.max(0, (t - d.loop.end) % len);
+
+    // Pedido de salida del loop: inmediato o al terminar la vuelta en curso
+    function requestExit(d, atBoundary) {
+        const wl = d.wl;
+        if (!wl) { d.loop = null; return; }
+        const f = engine.frameNow(), SR = sr();
+        if (f < wl.at) {
+            engine.deck(d.id).loopCmd({ type: 'stop' });
+            d.wl = null;
+            d.loop = null;
+            return;
         }
+        if (atBoundary) {
+            const k = Math.ceil((f + 1.0 * SR - wl.at) / wl.len);
+            wl.exitAt = wl.at + Math.max(1, k) * wl.len;
+        } else {
+            wl.exitNow = true;
+            wl.exitDeadline = performance.now() + 1500;
+        }
+    }
+
+    // Corta el loop sin cortes ya (pausa, salto, cambio de tempo). keepVirtual: el
+    // reproductor queda en la posición que se estaba escuchando.
+    function stopWorklet(d, keepVirtual) {
+        const wl = d.wl;
+        if (!wl) return;
+        const v = wlPos(d, engine.frameNow());
+        engine.deck(d.id).loopCmd({ type: 'stop' });
+        d.wl = null;
+        if (!d.sync && !d.nudge && engine.ready) engine.deck(d.id).playAt(wl.r);
+        if (keepVirtual && v !== null) d.el.currentTime = v;
+        markDisc(d, v);
+    }
+
+    // Seguimiento del reloj del reproductor y de la continuidad de la grabación
+    function looperTick(d) {
+        const el = d.el;
+        if (!el || !el.src || !engine.ready) return;
+        if (d.wl) { shadowTick(d); if (d.wl) return; }
+        if (el.paused || el.seeking || el.readyState < 3) return;
+        const f = engine.frameNow(), p = el.currentTime, r = el.playbackRate;
+        if (d.map && Math.abs(r - d.map.r) > 0.0001) markDisc(d, p);
+        d.map = { f, p, r };
+        if (d.contPos === null) d.contPos = p;
+        armWorklet(d);
+        if (!d.wl) seekLoopTick(d);
+    }
+
+    // -------------------------------------------------------------------------
+    // Efectos por deck (eco a tempo, reverb)
+    // -------------------------------------------------------------------------
+    function beatSeconds(id) { return 60 / (effectiveBpm(id) || 120); }
+    function toggleEcho(id, on, div = 0.5) {
+        const ed = engine.ready && engine.deck(id);
+        if (!ed) return false;
+        const want = on === undefined ? !ed.state.echo : !!on;
+        ed.setEcho(want, { time: beatSeconds(id) * div, feedback: 0.55 });
+        updateButtons();
+        return want;
+    }
+    function toggleReverb(id, on) {
+        const ed = engine.ready && engine.deck(id);
+        if (!ed) return false;
+        const want = on === undefined ? !ed.state.reverb : !!on;
+        ed.setReverb(want, 0.75);
+        updateButtons();
+        return want;
+    }
+    // Eco de salida: el deck se va con su propio eco a tempo (lo usa el piloto)
+    function echoOut(id, { beats = 1, fadeBeats = 1, feedback = 0.62 } = {}) {
+        const ed = engine.ready && engine.deck(id);
+        if (!ed) return;
+        ed.setEcho(true, { time: beatSeconds(id) * beats, feedback });
+        const ms = beatSeconds(id) * fadeBeats * 1000;
+        setTimeout(() => { if (ed.state.echo) ed.setEcho(false); }, ms + 30);
     }
 
     // -------------------------------------------------------------------------
@@ -363,6 +681,11 @@
         ctx.fillStyle = `rgba(255,255,255,${opts.dim ? 0.6 : 0.9})`; ctx.fill(high);
     }
 
+    function sectionsOf(d) {
+        const b = d.libId && window.djBass ? window.djBass.cached(d.libId) : null;
+        return b && b.data && b.data.sections ? b.data.sections : null;
+    }
+
     function drawZoom(d) {
         const c = d.ui.zoom;
         if (!c) return;
@@ -372,18 +695,18 @@
         const dpr = window.devicePixelRatio || 1;
         ctx.clearRect(0, 0, w, h);
         const span = ZOOMS[zoomIdx];
-        const t = d.el && d.el.src ? d.el.currentTime : 0;
+        const t = hasTrack(d.id) ? pos(d.id) : 0;
         const pxPerSec = w / span;
         const t0 = t - span / 2;
         const xOf = tt => (tt - t0) * pxPerSec;
 
-        if (!d.track || !d.el || !d.el.src) {
+        if (!d.track || !hasTrack(d.id)) {
             label(ctx, w, h, dpr, `DECK ${d.id} · sin tema`);
             return;
         }
         // Loop
         if (d.loop) {
-            ctx.fillStyle = 'rgba(34,197,94,0.16)';
+            ctx.fillStyle = d.wl ? 'rgba(34,197,94,0.22)' : 'rgba(34,197,94,0.14)';
             ctx.fillRect(xOf(d.loop.start), 0, (d.loop.end - d.loop.start) * pxPerSec, h);
         }
         if (d.wf) {
@@ -420,6 +743,18 @@
                 ctx.fillText(String(bar), x + 3 * dpr, 10 * dpr);
             }
         }
+        // Secciones (análisis del bajo)
+        const secs = sectionsOf(d);
+        if (secs) {
+            ctx.font = `bold ${9 * dpr}px Montserrat, sans-serif`;
+            secs.forEach(s => {
+                const x = xOf(s[0]);
+                if (x < -200 || x > w) return;
+                ctx.fillStyle = SECTION_COLORS[s[2]] || '#64748b';
+                ctx.fillRect(Math.max(0, x), h - 3 * dpr, Math.min(w, xOf(s[1])) - Math.max(0, x), 3 * dpr);
+                if (x >= 0) ctx.fillText(s[2], x + 3 * dpr, h - 6 * dpr);
+            });
+        }
         // Entrada/salida del setlist
         markers(ctx, d, xOf, h, dpr, w);
         // Hot cues
@@ -437,6 +772,11 @@
         ctx.fillStyle = '#f59e0b';
         ctx.beginPath();
         ctx.moveTo(cx - 5 * dpr, 0); ctx.lineTo(cx + 5 * dpr, 0); ctx.lineTo(cx, 7 * dpr); ctx.fill();
+        // Loop IN marcado
+        if (d.loopIn !== null) {
+            ctx.fillStyle = '#22c55e';
+            ctx.fillRect(xOf(d.loopIn) - dpr, 0, 2 * dpr, h);
+        }
         // Cabezal
         ctx.fillStyle = '#fff';
         ctx.fillRect(w / 2 - dpr, 0, 2 * dpr, h);
@@ -493,11 +833,18 @@
         ctx.clearRect(0, 0, w, h);
         const dur = (d.el && d.el.duration) || (d.info && d.info.duration) || 0;
         if (d.overview) ctx.drawImage(d.overview, 0, 0);
-        if (!dur || !d.el || !d.el.src) return;
-        const x = (d.el.currentTime / dur) * w;
+        if (!dur || !hasTrack(d.id)) return;
+        const xOf = tt => (tt / dur) * w;
+        const secs = sectionsOf(d);
+        if (secs) secs.forEach(s => {
+            ctx.fillStyle = SECTION_COLORS[s[2]] || '#64748b';
+            ctx.globalAlpha = 0.85;
+            ctx.fillRect(xOf(s[0]), h - 3 * dpr, Math.max(1, xOf(s[1]) - xOf(s[0]) - dpr), 3 * dpr);
+            ctx.globalAlpha = 1;
+        });
+        const x = (pos(d.id) / dur) * w;
         ctx.fillStyle = 'rgba(0,0,0,0.5)';
         ctx.fillRect(0, 0, x, h);
-        const xOf = tt => (tt / dur) * w;
         if (d.loop) { ctx.fillStyle = 'rgba(34,197,94,0.35)'; ctx.fillRect(xOf(d.loop.start), 0, Math.max(2, xOf(d.loop.end) - xOf(d.loop.start)), h); }
         ctx.font = `${8 * dpr}px JetBrains Mono, monospace`;
         markers(ctx, d, xOf, h, dpr, w);
@@ -531,19 +878,15 @@
                 <button type="button" class="mx-btn" id="dk-zoom-out" title="Alejar (rueda del mouse sobre la forma de onda)"><i class="fa-solid fa-magnifying-glass-minus"></i></button>
                 <span class="dk-zoom-val" id="dk-zoom-val"></span>
                 <button type="button" class="mx-btn" id="dk-zoom-in" title="Acercar"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
-                <button type="button" class="mx-btn dk-q" id="dk-quantize" title="Quantize: cues, loops y hot cues se ajustan al beat">Q</button>
-                <span class="dk-sep"></span>
-                <span class="dk-tool-title">AUTOMIX</span>
-                <label class="dk-inline" title="Duración de la mezcla automática">
-                    <select id="dk-mix-bars">
-                        <option value="1">1 compás</option><option value="2">2 compases</option>
-                        <option value="4">4 compases</option><option value="8">8 compases</option>
-                        <option value="16">16 compases</option><option value="32">32 compases</option>
+                <button type="button" class="mx-btn dk-q" id="dk-quantize" title="Quantize: cues, loops y saltos se ajustan al beat">Q</button>
+                <label class="dk-inline" title="Tamaño del salto de compases (botones ‹ ›)">SALTO
+                    <select id="dk-jump-bars">
+                        <option value="1">1 comp.</option><option value="2">2 comp.</option><option value="4">4 comp.</option>
+                        <option value="8">8 comp.</option><option value="16">16 comp.</option><option value="32">32 comp.</option>
                     </select>
                 </label>
-                <button type="button" class="mx-btn" id="dk-auto-sync" title="Igualar tempo y fase del tema entrante">SYNC</button>
-                <button type="button" class="mx-btn" id="dk-bass-swap" title="Intercambio de graves a mitad de la mezcla">BASS SWAP</button>
-                <button type="button" class="mx-btn" id="dk-tempo-return" title="Después de la mezcla, volver de a poco al tempo original del tema">TEMPO ORIG.</button>
+                <span class="dk-sep"></span>
+                <span class="dk-looper" id="dk-looper" title="Loops sin cortes (grabación del propio deck)">LOOPER</span>
                 <span class="dk-sep"></span>
                 <button type="button" class="mx-btn" id="btn-midi-learn" title="Asignar controles de pantalla a tu controlador MIDI"><i class="fa-solid fa-plug"></i> MIDI LEARN</button>
                 <button type="button" class="mx-btn" id="btn-midi-clear" title="Borrar asignaciones MIDI aprendidas"><i class="fa-solid fa-eraser"></i></button>
@@ -560,14 +903,14 @@
             // Arrastrar = desplazarse por el tema; rueda = zoom
             let drag = null;
             c.addEventListener('pointerdown', e => {
-                if (!D[id].el || !D[id].el.src) return;
-                drag = { x: e.clientX, t: D[id].el.currentTime };
+                if (!hasTrack(id)) return;
+                drag = { x: e.clientX, t: pos(id) };
                 c.setPointerCapture(e.pointerId);
             });
             c.addEventListener('pointermove', e => {
                 if (!drag) return;
                 const span = ZOOMS[zoomIdx];
-                seek(id, drag.t - ((e.clientX - drag.x) / c.clientWidth) * span);
+                seek(id, drag.t - ((e.clientX - drag.x) / c.clientWidth) * span, { keepLoop: true });
             });
             c.addEventListener('pointerup', () => { drag = null; });
             c.addEventListener('pointercancel', () => { drag = null; });
@@ -582,16 +925,9 @@
             localStorage.setItem('dj_palooza_quantize', quantize ? '1' : '0');
             updateButtons();
         });
-
-        // Opciones del automix (las usa app.js)
-        const prefs = automixPrefs();
-        const bars = wrap.querySelector('#dk-mix-bars');
-        bars.value = String(prefs.bars);
-        bars.addEventListener('change', () => saveAutomix({ bars: parseInt(bars.value) }));
-        [['#dk-auto-sync', 'sync'], ['#dk-bass-swap', 'bassSwap'], ['#dk-tempo-return', 'tempoReturn']].forEach(([sel, key]) => {
-            const b = wrap.querySelector(sel);
-            b.addEventListener('click', () => { saveAutomix({ [key]: !automixPrefs()[key] }); updateButtons(); });
-        });
+        const jump = wrap.querySelector('#dk-jump-bars');
+        jump.value = String(jumpBars);
+        jump.addEventListener('change', () => { jumpBars = parseInt(jump.value) || 4; localStorage.setItem('dj_palooza_jump', jumpBars); });
 
         wrap.querySelector('#btn-midi-learn').addEventListener('click', () => window.djMidi && window.djMidi.setLearning(!window.djMidi.isLearning()));
         wrap.querySelector('#btn-midi-clear').addEventListener('click', () => window.djMidi && window.djMidi.clearAll());
@@ -603,17 +939,6 @@
         localStorage.setItem('dj_palooza_zoom', zoomIdx);
         const el = document.getElementById('dk-zoom-val');
         if (el) el.textContent = `${ZOOMS[zoomIdx]}s`;
-    }
-
-    const AUTOMIX_KEY = 'dj_palooza_automix';
-    function automixPrefs() {
-        let p = {};
-        try { p = JSON.parse(localStorage.getItem(AUTOMIX_KEY) || '{}'); } catch (e) { p = {}; }
-        // Por defecto: 1 compás, como el export MP3 original de dj-palooza
-        return Object.assign({ bars: 1, sync: true, bassSwap: false, tempoReturn: true }, p);
-    }
-    function saveAutomix(patch) {
-        localStorage.setItem(AUTOMIX_KEY, JSON.stringify(Object.assign(automixPrefs(), patch)));
     }
 
     function buildDeckControls(id) {
@@ -689,10 +1014,32 @@
         exit.addEventListener('click', () => loopExit(id));
         loops.append(half, dbl, exit);
 
-        col.append(row1, row2, pads, loops);
+        // IN / OUT manual y saltos de compases
+        const lio = document.createElement('div');
+        lio.className = 'dk-row dk-loopio';
+        const lin = btn('IN', 'dk-loop-in', 'Marcar el inicio del loop', `${id}.loop.in`, `Deck ${id} · Loop IN`);
+        const lout = btn('OUT', 'dk-loop-out', 'Marcar el final del loop (arranca el loop)', `${id}.loop.out`, `Deck ${id} · Loop OUT`);
+        const jb = btn('‹', 'dk-jump', 'Saltar compases hacia atrás (tamaño en SALTO)', `${id}.jump.back`, `Deck ${id} · Salto atrás`);
+        const jf = btn('›', 'dk-jump', 'Saltar compases hacia adelante (tamaño en SALTO)', `${id}.jump.fwd`, `Deck ${id} · Salto adelante`);
+        lin.addEventListener('click', () => loopInPress(id));
+        lout.addEventListener('click', () => loopOutPress(id));
+        jb.addEventListener('click', () => beatJump(id, -jumpBars));
+        jf.addEventListener('click', () => beatJump(id, jumpBars));
+        lio.append(lin, lout, jb, jf);
+
+        // Efectos
+        const fx = document.createElement('div');
+        fx.className = 'dk-row dk-fx';
+        const echo = btn('ECO', 'dk-echo', 'Eco a tempo (½ beat). La cola sigue aunque bajes el fader', `${id}.fx.echo`, `Deck ${id} · Eco`);
+        const rev = btn('REV', 'dk-rev', 'Reverb', `${id}.fx.reverb`, `Deck ${id} · Reverb`);
+        echo.addEventListener('click', () => toggleEcho(id));
+        rev.addEventListener('click', () => toggleReverb(id));
+        fx.append(echo, rev);
+
+        col.append(row1, row2, pads, loops, lio, fx);
         if (id === 'A') strip.body.insertBefore(col, strip.body.firstChild);
         else strip.body.appendChild(col);
-        Object.assign(d.ui, { play, cue, sync, pads, loops });
+        Object.assign(d.ui, { play, cue, sync, pads, loops, lin, echo, rev });
         renderPads(d);
     }
 
@@ -711,20 +1058,25 @@
             if (!d.ui.play) return;
             const playing = isPlaying(id);
             d.ui.play.classList.toggle('active', playing);
-            d.ui.play.innerHTML = playing ? '<i class="fa-solid fa-pause"></i>' : '<i class="fa-solid fa-play"></i>';
+            const icon = playing ? '<i class="fa-solid fa-pause"></i>' : '<i class="fa-solid fa-play"></i>';
+            if (d.ui.play.innerHTML !== icon) d.ui.play.innerHTML = icon;
             d.ui.sync.classList.toggle('active', d.sync);
             Array.from(d.ui.loops.querySelectorAll('.dk-loop')).forEach(l =>
                 l.classList.toggle('active', !!d.loop && d.loop.bars === parseFloat(l.dataset.bars)));
             const ex = d.ui.loops.querySelector('.dk-loop-exit');
             if (ex) ex.classList.toggle('active', !!d.loop);
+            d.ui.lin.classList.toggle('active', d.loopIn !== null);
+            const ed = engine.ready && engine.deck(id);
+            d.ui.echo.classList.toggle('active', !!(ed && ed.state.echo));
+            d.ui.rev.classList.toggle('active', !!(ed && ed.state.reverb));
         });
         const q = document.getElementById('dk-quantize');
         if (q) q.classList.toggle('active', quantize);
-        const p = automixPrefs();
-        [['dk-auto-sync', p.sync], ['dk-bass-swap', p.bassSwap], ['dk-tempo-return', p.tempoReturn]].forEach(([elId, on]) => {
-            const el = document.getElementById(elId);
-            if (el) el.classList.toggle('active', !!on);
-        });
+        const lp = document.getElementById('dk-looper');
+        if (lp) {
+            lp.classList.toggle('on', !!engine.looperReady);
+            lp.title = engine.looperReady ? 'Loops sin cortes activos' : 'Looper no disponible: los loops saltan con el reproductor';
+        }
     }
 
     // Tonalidad con el desplazamiento del pitch (keylock apagado)
@@ -733,6 +1085,12 @@
         if (!m) return cam || '';
         const n = ((parseInt(m[1]) - 1 + semis * 7) % 12 + 12) % 12 + 1;
         return `${n}${m[2].toUpperCase()}`;
+    }
+    // Semitonos que suena corrido el deck (keylock apagado)
+    function semitoneShift(id) {
+        const ed = engine.ready && engine.deck(id);
+        if (!ed || ed.state.keylock) return 0;
+        return Math.round(12 * Math.log2(ed.getRate()));
     }
 
     const fmt = s => {
@@ -746,14 +1104,11 @@
         const info = d.info || (d.libId && window.djLibrary && window.djLibrary.get(d.libId)) || {};
         const cam = info.camelot || '';
         let txt = cam || (d.track && d.track.key) || '';
-        const ed = engine.ready && engine.deck(d.id);
-        if (cam && ed && !ed.state.keylock) {
-            const semis = Math.round(12 * Math.log2(ed.getRate()));
-            if (semis) txt = `${shiftedCamelot(cam, semis)}*`;
-        }
+        const semis = semitoneShift(d.id);
+        if (cam && semis) txt = `${shiftedCamelot(cam, semis)}*`;
         if (d.ui.key.textContent !== txt) d.ui.key.textContent = txt;
         const dur = (d.el && d.el.duration) || 0;
-        const t = d.el && d.el.src ? d.el.currentTime : 0;
+        const t = hasTrack(d.id) ? pos(d.id) : 0;
         d.ui.elapsed.textContent = fmt(t);
         d.ui.remain.textContent = '-' + fmt(dur - t);
         d.ui.remain.classList.toggle('warn', dur > 0 && dur - t < 30 && isPlaying(d.id));
@@ -762,14 +1117,18 @@
     // -------------------------------------------------------------------------
     // Bucle principal
     // -------------------------------------------------------------------------
-    let lastBtnUpdate = 0, playingSince = { A: 0, B: 0 };
+    let lastBtnUpdate = 0;
+    const playingSince = { A: 0, B: 0 };
 
-    function tick(now) {
-        requestAnimationFrame(tick);
+    // La lógica (loops, SYNC, looper) va con un temporizador: sigue andando con la ventana
+    // minimizada o tapada (el navegador no frena las páginas que están sonando). El dibujo
+    // va con los cuadros de pantalla.
+    function logicTick() {
+        const now = performance.now();
         ['A', 'B'].forEach(id => {
             const d = D[id];
             if (!d.el) return;
-            loopTick(id);
+            looperTick(d);
             followTick(id);
             playingSince[id] = isPlaying(id) ? (playingSince[id] || now) : 0;
         });
@@ -782,10 +1141,13 @@
                 app().promoteDeck(idle);
             }
         }
-
-        if (!document.body.classList.contains('mixer-open')) return;
-        ['A', 'B'].forEach(id => { drawZoom(D[id]); drawOverview(D[id]); updateInfo(D[id]); });
         if (now - lastBtnUpdate > 150) { updateButtons(); lastBtnUpdate = now; }
+    }
+
+    function tick() {
+        requestAnimationFrame(tick);
+        if (document.hidden || !document.body.classList.contains('mixer-open')) return;
+        ['A', 'B'].forEach(id => { drawZoom(D[id]); drawOverview(D[id]); updateInfo(D[id]); });
     }
 
     function flash(text) {
@@ -801,8 +1163,10 @@
     function keys(e) {
         if (e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
         const k = e.key.toLowerCase();
-        const map = { z: () => cuePress('A'), x: () => togglePlay('A'), n: () => cuePress('B'), b: () => togglePlay('B'),
-            q: () => document.getElementById('dk-quantize').click() };
+        const map = {
+            z: () => cuePress('A'), x: () => togglePlay('A'), n: () => cuePress('B'), b: () => togglePlay('B'),
+            q: () => document.getElementById('dk-quantize').click()
+        };
         const digit = e.code.match(/^Digit([1-8])$/);
         if (digit) { hotCue(e.shiftKey ? 'B' : 'A', parseInt(digit[1]) - 1, false); e.preventDefault(); return; }
         if (map[k]) { map[k](); e.preventDefault(); }
@@ -812,25 +1176,32 @@
         D.A.el = document.getElementById('local-player-a');
         D.B.el = document.getElementById('local-player-b');
         ['A', 'B'].forEach(id => {
-            const el = D[id].el;
+            const d = D[id], el = d.el;
             if (!el) return;
             el.addEventListener('loadedmetadata', () => onSourceLoaded(id));
-            el.addEventListener('play', updateButtons);
-            el.addEventListener('pause', updateButtons);
+            el.addEventListener('emptied', () => resetLoop(d));
+            el.addEventListener('play', () => { if (!d.wl) markDisc(d, el.currentTime); updateButtons(); });
+            el.addEventListener('pause', () => { if (d.wl) stopWorklet(d, true); markDisc(d, null); updateButtons(); });
+            el.addEventListener('seeking', () => { if (!d.wl) markDisc(d, el.currentTime); });
         });
         const host = document.getElementById('mixer-panel');
         if (host) buildWaves(host);
         buildDeckControls('A');
         buildDeckControls('B');
         document.addEventListener('keydown', keys);
+        engine.on('change', e => { if (e && (e.param === 'looper' || e.param === 'echo' || e.param === 'reverb')) updateButtons(); });
         updateButtons();
+        setInterval(logicTick, 16);
         requestAnimationFrame(tick);
     }
 
     window.djDecks = {
-        D, barTimeFor, gridFor, deckGrid, effectiveBpm, matchTempo, alignPhase, seek,
+        D, pos, isPlaying, hasTrack, barTimeFor, gridFor, deckGrid, effectiveBpm, beatPos, barInfo, matchTempo, alignPhase, seek,
         setSync(id, on) { if (D[id].sync !== !!on) toggleSync(id); },
-        glideToNative, cancelGlide, automixPrefs, flash, libIdFor, snapBeat,
+        glideToNative, cancelGlide, flash, libIdFor, snapBeat, beatJump, phraseLoop, setLoop,
+        loopExit, loopBars, loopResize, loopInPress, loopOutPress, loopActive: id => D[id].loop, seamless: id => !!D[id].wl,
+        hotCue, cuePress, togglePlay, nudgeStart, nudgeEnd, toggleEcho, toggleReverb, echoOut, semitoneShift,
+        jumpBars: () => jumpBars,
         refresh(id) { onSourceLoaded(id); },
         invalidate(libId) { analysisCache.delete(libId); ['A', 'B'].forEach(id => { if (D[id].libId === libId) loadAnalysis(D[id]); }); }
     };

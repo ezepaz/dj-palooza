@@ -1,12 +1,15 @@
+import os
+
+# El análisis corre en segundo plano mientras se toca: un solo hilo de BLAS/OpenMP
+# (a prioridad baja) para que el audio del navegador nunca se quede sin CPU.
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
 import http.server
 import socketserver
 import urllib.parse
 import json
 import csv
-import subprocess
-import threading
-import sys
-import os
 import re
 import mimetypes
 
@@ -51,13 +54,21 @@ def find_audio_file(request_path):
 
 
 class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
+    # Tipos fijos: en Windows el registro a veces sirve .js como text/plain y el
+    # navegador rechaza el AudioWorklet del looper
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
+        '.woff2': 'font/woff2', '.csv': 'text/csv', '.ogg': 'audio/ogg', '.svg': 'image/svg+xml',
+    }
+
     def end_headers(self):
         self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
         super().end_headers()
 
     def log_message(self, fmt, *args):
         # Sin ruido por cada pedido de audio/API; los errores se siguen mostrando
-        if args and isinstance(args[0], str) and (args[0].startswith(('GET /media/', 'GET /audio/', 'HEAD /audio/', 'GET /api/'))):
+        if args and isinstance(args[0], str) and (args[0].startswith(('GET /media/', 'GET /audio/', 'HEAD /audio/', 'GET /api/', 'GET /stems/', 'HEAD /stems/'))):
             return
         super().log_message(fmt, *args)
 
@@ -88,6 +99,8 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
         if path.startswith('/media/'):
             tid = path[len('/media/'):].split('/')[0]
             return self._serve_file(self._playable(tid), head_only=False)
+        if path.startswith('/stems/'):
+            return self._serve_file(self._stems(path), head_only=False)
         if path.startswith('/api/'):
             try:
                 return self._api_get(path, query)
@@ -101,7 +114,13 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
             return self._serve_file(find_audio_file(path), head_only=True)
         if path.startswith('/media/'):
             return self._serve_file(self._playable(path[len('/media/'):].split('/')[0]), head_only=True)
+        if path.startswith('/stems/'):
+            return self._serve_file(self._stems(path), head_only=True)
         return super().do_HEAD()
+
+    def _stems(self, path):
+        m = re.match(r'^/stems/([A-Za-z0-9_-]+)\.ogg$', path)
+        return library.stems_file(m.group(1)) if m else None
 
     def _playable(self, tid):
         try:
@@ -127,9 +146,14 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        m = re.match(r'^/api/track/([A-Za-z0-9_-]+)(/waveform)?$', path)
+        m = re.match(r'^/api/track/([A-Za-z0-9_-]+)(/waveform|/bass)?$', path)
         if m:
             tid = m.group(1)
+            if m.group(2) == '/bass':
+                b = library.get_bass(tid)
+                if b is None:
+                    return self._json({'error': 'No existe'}, 404)
+                return self._json(b)
             if m.group(2):
                 data, rate = library.get_waveform(tid)
                 if data is None:
@@ -167,10 +191,6 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
             except Exception as e:
                 return self._json({'status': 'error', 'error': str(e)}, 500)
 
-        if path == '/export_mix':
-            threading.Thread(target=self._run_automix, daemon=True).start()
-            return self._json({'status': 'started'})
-
         if path == '/analyze_track':
             # Compatibilidad con el botón "ANALIZAR PISTA (IA)": usa el analizador nuevo
             try:
@@ -179,6 +199,7 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
                 if not tid or not library.get_path(tid):
                     raise Exception("No se encontró el archivo de audio local de este tema.")
                 t = library.analyze_track(tid, force=True)
+                library.analysis_queue.enqueue([tid], force=True, kind='bass', front=True)
                 return self._json({
                     'bpm': round(t['bpm']) if t.get('bpm') else None,
                     'bpmExact': t.get('bpm'),
@@ -202,6 +223,13 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
             if ids:
                 return self._json(library.analysis_queue.enqueue(ids, force=bool(data.get('force'))))
             return self._json(library.analysis_queue.enqueue_unanalyzed())
+        if path == '/api/bass':
+            # Tablatura + stems; 'front' adelanta los temas que están por sonar
+            ids = data.get('ids') or []
+            return self._json(library.analysis_queue.enqueue(ids, force=bool(data.get('force')),
+                                                             kind='bass', front=bool(data.get('front'))))
+        if path == '/api/analyze/pause':
+            return self._json(library.analysis_queue.set_paused(bool(data.get('paused'))))
         if path == '/api/playlists':
             return self._json(library.save_playlist(data))
         if path == '/api/playlists/delete':
@@ -317,10 +345,15 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
             writer = csv.writer(f)
             writer.writerows(new_rows)
 
-    def _run_automix(self):
-        print("[*] Iniciando exportacion del Mix Completo en segundo plano...")
-        subprocess.run([sys.executable, "automix_engine.py"])
-        print("[+] Exportacion de Mix Completo finalizada.")
+
+def setlist_ids():
+    """IDs de la biblioteca en el orden del setlist (para analizar primero lo que se va a tocar)."""
+    try:
+        with open("setlist.csv", encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+    except OSError:
+        return []
+    return [r[9] for r in rows[1:] if len(r) > 9 and r[9]]
 
 
 class ThreadingSimpleServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -333,9 +366,14 @@ if __name__ == "__main__":
     summary = library.scan(MUSIC_DIRS)
     print(f"Biblioteca: {summary['total']} temas en {', '.join(MUSIC_DIRS)} "
           f"({summary['added']} nuevos, {summary['missing']} faltantes)")
-    status = library.analysis_queue.enqueue_unanalyzed()
-    if status.get('pending'):
-        print(f"Analizando {status['pending']} temas en segundo plano...")
+    # DJ_PALOOZA_ANALYZE=0: no analizar en segundo plano al arrancar (se puede pedir desde la biblioteca)
+    if os.environ.get("DJ_PALOOZA_ANALYZE", "1") == "0":
+        library.analysis_queue.set_paused(True)
+    status = library.analysis_queue.enqueue_unanalyzed(priority_ids=setlist_ids())
+    if status.get('pendingFull'):
+        print(f"Analizando {status['pendingFull']} temas en segundo plano...")
+    if status.get('pendingBass'):
+        print(f"Sacando bajo y tablatura de {status['pendingBass']} temas en segundo plano (primero los del setlist)...")
     with ThreadingSimpleServer(("", PORT), DJPaloozaHandler) as httpd:
         print(f"Sirviendo DJ Palooza en http://localhost:{PORT}")
         httpd.serve_forever()

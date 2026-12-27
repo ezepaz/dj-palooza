@@ -2,9 +2,17 @@
 // DJ PALOOZA — Motor de audio (Web Audio API)
 // -----------------------------------------------------------------------------
 // Grafo por deck:
-//   <audio> → trim → EQ isolator 3 bandas (LR4) → filtro HPF/LPF → fader canal
-//          → crossfader → bus master → duck (modo bajo) → master → limitador
+//   <audio> → looper (loop-worklet.js, loops sin cortes) → declick
+//          → split 4 canales → [música sin bajo] + [bajo] (stems) → trim
+//          → corte de graves (modo bajo sin stems) → EQ isolator 3 bandas (LR4)
+//          → filtro HPF/LPF → fader canal → crossfader → bus master → master → limitador
 //   (post-EQ/filtro, pre-fader) → envío CUE → bus auriculares
+//   (post-crossfader) → eco a tempo / envío de reverb → bus de efectos → master
+//   (la cola del eco sigue sonando aunque se baje el fader: "echo out")
+//
+// Stems: archivo OGG de 4 canales [L-bajo, R-bajo, bajo, bajo] generado por bass.py.
+// MODO BAJO saca el bajo original del tema (queda el bombo y todo lo demás)
+// para que el bajista toque encima; SOLO BAJO deja solo el bajo para estudiarlo.
 //
 // Salida:
 //   'stereo' : master estéreo a la placa (cue sin salida física)
@@ -21,6 +29,8 @@
     const FILTER_MAX_HPF = 6000;
 
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const KL_ZONE = 0.003; // ver DeckChannel.playAt
+    const LOOPER_SECONDS = 72;  // memoria del looper por deck (loops de hasta ~70 s)
 
     // Ganancia de EQ: knob 0..1, centro 0.5 = 0 dB. 0 = kill, 1 = +6 dB.
     function eqKnobToGain(k) {
@@ -93,8 +103,13 @@
                 trim: 0.5, hi: 0.5, mid: 0.5, low: 0.5,
                 killHi: false, killMid: false, killLow: false,
                 filter: 0, fader: 1, cue: false,
-                pitch: 0, pitchRange: 8, keylock: true
+                pitch: 0, pitchRange: 8, keylock: true,
+                bass: engine.state.bassMode || 'normal', echo: false, reverb: false
             };
+            // Si el deck ya tenía cargado un archivo de stems antes de crear el motor
+            const sg = parseFloat(mediaEl.dataset.stemsGain);
+            this.stems = mediaEl.dataset.stems === '1' ? { on: true, gain: sg > 0 ? sg : 1 } : { on: false, gain: 1 };
+            this.looper = null;
 
             // El volumen del elemento queda fijo: todo se controla en el grafo
             mediaEl.volume = 1;
@@ -103,8 +118,32 @@
             mediaEl.webkitPreservesPitch = true;
 
             this.source = ctx.createMediaElementSource(mediaEl);
+
+            // --- Entrada: declick (fundidos cortos al saltar) y separación de stems ---
+            this.declick = ctx.createGain();
+            this.source.connect(this.declick);
+            this.split = ctx.createChannelSplitter(4);
+            this.mNo = ctx.createChannelMerger(2);
+            this.mBass = ctx.createChannelMerger(2);
+            this.split.connect(this.mNo, 0, 0);
+            this.split.connect(this.mNo, 1, 1);
+            this.split.connect(this.mBass, 2, 0);
+            this.split.connect(this.mBass, 3, 1);
+            this.gNo = ctx.createGain();
+            this.gBass = ctx.createGain();
+            this.mNo.connect(this.gNo);
+            this.mBass.connect(this.gBass);
             this.trim = ctx.createGain();
-            this.source.connect(this.trim);
+            this.gNo.connect(this.trim);
+            this.gBass.connect(this.trim);
+            this._route();
+
+            // Modo bajo sin stems: corte de graves aproximado
+            this.bassCut = ctx.createBiquadFilter();
+            this.bassCut.type = 'lowshelf';
+            this.bassCut.frequency.value = 140;
+            this.bassCut.gain.value = 0;
+            this.trim.connect(this.bassCut);
 
             // --- EQ isolator por bandas ---
             const low = lr4(ctx, 'lowpass', XOVER_LOW);
@@ -118,9 +157,9 @@
             this.gHi = ctx.createGain();
             this.eqSum = ctx.createGain();
 
-            this.trim.connect(low.input);
-            this.trim.connect(midHp.input);
-            this.trim.connect(high.input);
+            this.bassCut.connect(low.input);
+            this.bassCut.connect(midHp.input);
+            this.bassCut.connect(high.input);
             low.output.connect(this.gLow);
             midLp.output.connect(this.gMid);
             high.output.connect(this.gHi);
@@ -159,7 +198,152 @@
             this.meter.smoothingTimeConstant = 0.6;
             this.fader.connect(this.meter);
 
+            // --- Efectos (post-crossfader): eco a tempo y envío de reverb ---
+            this.echoSend = ctx.createGain();
+            this.echoSend.gain.value = 0;
+            this.echoDelay = ctx.createDelay(4.0);
+            this.echoDelay.delayTime.value = 0.5;
+            this.echoHp = ctx.createBiquadFilter();
+            this.echoHp.type = 'highpass';
+            this.echoHp.frequency.value = 280;
+            this.echoLp = ctx.createBiquadFilter();
+            this.echoLp.type = 'lowpass';
+            this.echoLp.frequency.value = 5200;
+            this.echoFb = ctx.createGain();
+            this.echoFb.gain.value = 0.55;
+            this.echoWet = ctx.createGain();
+            this.echoWet.gain.value = 0.85;
+            this.xfade.connect(this.echoSend);
+            this.echoSend.connect(this.echoDelay);
+            this.echoDelay.connect(this.echoHp);
+            this.echoHp.connect(this.echoLp);
+            this.echoLp.connect(this.echoFb);
+            this.echoFb.connect(this.echoDelay);
+            this.echoLp.connect(this.echoWet);
+            this.echoWet.connect(engine.fxBus);
+            this.revSend = ctx.createGain();
+            this.revSend.gain.value = 0;
+            this.xfade.connect(this.revSend);
+            this.revSend.connect(engine.reverbIn);
+
             this._applyAll();
+        }
+
+        // ---- Ruteo de entrada ----
+        // Con looper la señal llega siempre en 4 canales; sin looper, el split solo
+        // se usa con archivos de stems (en mono el split dejaría un solo lado).
+        _route() {
+            this.declick.disconnect();
+            this.declick.connect(this.looper || this.stems.on ? this.split : this.trim);
+        }
+
+        attachLooper() {
+            const ctx = this.engine.ctx;
+            const node = new AudioWorkletNode(ctx, 'dj-looper', {
+                numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [4],
+                channelCount: 2, channelCountMode: 'max', channelInterpretation: 'discrete',
+                processorOptions: { seconds: LOOPER_SECONDS }
+            });
+            this.source.disconnect();
+            this.source.connect(node);
+            node.connect(this.declick);
+            this.looper = node;
+            this._route();
+        }
+
+        // Mensajes al looper ({type:'loop'|'exit'|'stop'|'reset', ...}); false si no hay looper
+        loopCmd(msg) {
+            if (!this.looper) return false;
+            this.looper.port.postMessage(msg);
+            return true;
+        }
+
+        // Archivo de stems cargado (4 canales) o tema común. gain compensa la normalización.
+        setStems(on, gain) {
+            this.stems = { on: !!on, gain: on ? (parseFloat(gain) || 1) : 1 };
+            this.loopCmd({ type: 'reset' });
+            this._route();
+            this._applyBass();
+            this.engine._emit('change', { deck: this.id, param: 'stems' });
+        }
+
+        // 'normal' | 'off' (sin el bajo original) | 'solo' (solo el bajo)
+        setBass(mode) {
+            this.state.bass = ['off', 'solo'].includes(mode) ? mode : 'normal';
+            this._applyBass();
+            this.engine._emit('change', { deck: this.id, param: 'bass' });
+        }
+
+        _applyBass() {
+            const ctx = this.engine.ctx;
+            const m = this.state.bass, s = this.stems;
+            const g = s.on ? s.gain : 1;
+            const keep = clamp(this.engine.state.bassLevel, 0, 1);
+            smoothSet(this.gNo.gain, s.on && m === 'solo' ? 0 : g, ctx, 0.03);
+            smoothSet(this.gBass.gain, s.on && m === 'off' ? g * keep : g, ctx, 0.03);
+            // Sin stems no se puede separar el bajo del bombo: se recortan los graves
+            const t = ctx.currentTime;
+            if (!s.on && m === 'off') {
+                this.bassCut.type = 'lowshelf';
+                this.bassCut.frequency.setValueAtTime(140, t);
+                smoothSet(this.bassCut.gain, -18 + 18 * keep, ctx, 0.03);
+            } else if (!s.on && m === 'solo') {
+                this.bassCut.type = 'lowpass';
+                this.bassCut.frequency.setValueAtTime(240, t);
+                this.bassCut.Q.setValueAtTime(0.7, t);
+            } else {
+                this.bassCut.type = 'lowshelf';
+                smoothSet(this.bassCut.gain, 0, ctx, 0.03);
+            }
+        }
+
+        // ---- Efectos ----
+        // Eco: time en segundos (normalmente fracción de beat), feedback 0..0.9
+        setEcho(on, { time, feedback } = {}) {
+            const ctx = this.engine.ctx;
+            const t = ctx.currentTime;
+            if (time) {
+                // Con el eco ya sonando se desliza el tiempo para no cortar la cola
+                if (this.state.echo) this.echoDelay.delayTime.setTargetAtTime(clamp(time, 0.02, 3.9), t, 0.05);
+                else { this.echoDelay.delayTime.cancelScheduledValues(t); this.echoDelay.delayTime.setValueAtTime(clamp(time, 0.02, 3.9), t); }
+            }
+            if (feedback !== undefined) smoothSet(this.echoFb.gain, clamp(feedback, 0, 0.9), ctx, 0.02);
+            this.state.echo = !!on;
+            smoothSet(this.echoSend.gain, on ? 1 : 0, ctx, 0.006);
+            this.engine._emit('change', { deck: this.id, param: 'echo' });
+        }
+
+        setReverb(on, amount = 0.7) {
+            this.engine._ensureReverb();
+            this.state.reverb = !!on;
+            smoothSet(this.revSend.gain, on ? clamp(amount, 0, 1) : 0, this.engine.ctx, 0.03);
+            this.engine._emit('change', { deck: this.id, param: 'reverb' });
+        }
+
+        // Salto sin click: fundido de 5 ms, salto, y vuelve el audio cuando el reproductor está listo
+        declickSeek(fn) {
+            const ctx = this.engine.ctx;
+            if (!ctx || this.el.paused) { fn(); return; }
+            const g = this.declick.gain;
+            const t = ctx.currentTime;
+            g.cancelScheduledValues(t);
+            g.setValueAtTime(g.value, t);
+            g.linearRampToValueAtTime(0, t + 0.005);
+            clearTimeout(this._dcT);
+            this._dcT = setTimeout(() => {
+                fn();
+                let done = false;
+                const up = () => {
+                    if (done) return;
+                    done = true;
+                    const t2 = ctx.currentTime;
+                    g.cancelScheduledValues(t2);
+                    g.setValueAtTime(0, t2);
+                    g.linearRampToValueAtTime(1, t2 + 0.008);
+                };
+                this.el.addEventListener('seeked', () => setTimeout(up, 12), { once: true });
+                setTimeout(up, 140);
+            }, 6);
         }
 
         _applyAll() {
@@ -171,6 +355,7 @@
             this.setCue(s.cue);
             this.setPitch(s.pitch);
             this.setKeylock(s.keylock);
+            this._applyBass();
         }
 
         setTrim(k) {
@@ -244,8 +429,29 @@
         // pitch: -1..1 relativo al rango (±8 %, ±16 %, ±50 %)
         setPitch(p) {
             this.state.pitch = clamp(p, -1, 1);
-            this.el.playbackRate = this.getRate();
+            this.playAt(this.getRate());
             this.engine._emit('change', { deck: this.id, param: 'pitch' });
+        }
+
+        // Velocidad real del reproductor (tempo del deck más correcciones de SYNC, empujes
+        // del jog, etc.). Con keylock, Chrome toca como 1 exacto toda velocidad a menos de
+        // ~0,15 % de 1, y al entrar a su modo de estiramiento el audio salta ~20 ms. Así que:
+        // si el tempo del deck está a menos de 0,3 % de 1, las correcciones usan el remuestreo
+        // (velocidad exacta y sin saltos; el tono se corre apenas lo que dure la corrección);
+        // si está más lejos, sigue el keylock y las correcciones no cruzan esa zona.
+        playAt(rate) {
+            const base = this.getRate();
+            const near = Math.abs(base - 1) < KL_ZONE;
+            if (this.state.keylock && !near) rate = base > 1 ? Math.max(rate, 1 + KL_ZONE) : Math.min(rate, 1 - KL_ZONE);
+            this._setPreserve(this.state.keylock && !(near && rate !== 1));
+            this.el.playbackRate = rate;
+            return rate;
+        }
+        _setPreserve(on) {
+            if (this.el.preservesPitch === on) return;
+            this.el.preservesPitch = on;
+            this.el.mozPreservesPitch = on;
+            this.el.webkitPreservesPitch = on;
         }
 
         setPitchRange(pct) {
@@ -265,9 +471,7 @@
 
         setKeylock(on) {
             this.state.keylock = !!on;
-            this.el.preservesPitch = this.state.keylock;
-            this.el.mozPreservesPitch = this.state.keylock;
-            this.el.webkitPreservesPitch = this.state.keylock;
+            this.playAt(this.el.playbackRate || this.getRate());
             this.engine._emit('change', { deck: this.id, param: 'keylock' });
         }
 
@@ -299,14 +503,19 @@
                 crossfader: 0.5, xfaderCurve: 'smooth',
                 master: 0.78, duck: 1,
                 headphones: 0.8, cueMix: 0, // 0 = solo cue, 1 = solo master
-                outputMode: 'stereo', limiter: true
+                outputMode: 'stereo', limiter: true,
+                bassMode: 'normal', bassLevel: 0  // nivel del bajo original en MODO BAJO
             };
+            this.looperReady = false;
             this.recorder = null;
             this.recChunks = [];
             this.recStart = 0;
         }
 
         get ready() { return !!this.ctx; }
+        get sampleRate() { return this.ctx ? this.ctx.sampleRate : 48000; }
+        // Cuadro actual del contexto (el mismo reloj que usa el looper)
+        frameNow() { return this.ctx ? Math.round(this.ctx.currentTime * this.ctx.sampleRate) : 0; }
 
         // Crea el contexto. Debe llamarse en respuesta a un gesto del usuario.
         init(mediaEls) {
@@ -332,6 +541,12 @@
             this.limiter.connect(this.masterOut);
 
             this.cueBus = ctx.createGain();
+
+            // Bus de efectos (eco y reverb) directo al master: no pasa por los faders
+            this.fxBus = ctx.createGain();
+            this.fxBus.connect(this.masterBus);
+            this.reverbIn = ctx.createGain();
+            this.reverb = null;
 
             // Medidores master (estéreo)
             this.masterSplit = ctx.createChannelSplitter(2);
@@ -371,8 +586,55 @@
             this._applyCrossfader();
             this._applyHeadphones();
             this.setOutputMode(this.state.outputMode);
+            this._loadLooper();
             this._emit('ready', {});
             return this;
+        }
+
+        // El looper es un AudioWorklet (requiere localhost o https). Sin él, los loops
+        // funcionan igual pero saltando con el reproductor.
+        async _loadLooper() {
+            if (!this.ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') return;
+            try {
+                await this.ctx.audioWorklet.addModule('loop-worklet.js');
+                Object.values(this.decks).forEach(d => d.attachLooper());
+                this.looperReady = true;
+                this._emit('change', { param: 'looper' });
+            } catch (e) {
+                console.warn('Looper no disponible (loops con salto del reproductor):', e);
+            }
+        }
+
+        _ensureReverb() {
+            if (this.reverb || !this.ctx) return;
+            const ctx = this.ctx;
+            // Respuesta al impulso sintética: ruido con caída exponencial (sala grande)
+            const sr = ctx.sampleRate, n = Math.floor(sr * 2.6), pre = Math.floor(sr * 0.012);
+            const ir = ctx.createBuffer(2, n, sr);
+            for (let c = 0; c < 2; c++) {
+                const d = ir.getChannelData(c);
+                for (let i = pre; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - (i - pre) / (n - pre), 3.4);
+            }
+            const conv = ctx.createConvolver();
+            conv.buffer = ir;
+            const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 220;
+            const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 7500;
+            const wet = ctx.createGain(); wet.gain.value = 0.45;
+            this.reverbIn.connect(conv); conv.connect(hp); hp.connect(lp); lp.connect(wet); wet.connect(this.fxBus);
+            this.reverb = { conv, wet };
+        }
+
+        // ---- Modo bajo (todos los decks) ----
+        setBassMode(mode) {
+            this.state.bassMode = ['off', 'solo'].includes(mode) ? mode : 'normal';
+            Object.values(this.decks).forEach(d => d.setBass(this.state.bassMode));
+            this._emit('change', { param: 'bassMode' });
+        }
+
+        setBassLevel(v) {
+            this.state.bassLevel = clamp(v, 0, 1);
+            Object.values(this.decks).forEach(d => d._applyBass());
+            this._emit('change', { param: 'bassLevel' });
         }
 
         resume() {

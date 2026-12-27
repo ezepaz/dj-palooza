@@ -100,6 +100,11 @@ def _init_schema(conn):
             updated REAL
         );
         """)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}
+        for name, decl in (("bass", "TEXT"), ("bass_version", "INTEGER DEFAULT 0"),
+                           ("bass_error", "TEXT"), ("stems_gain", "REAL")):
+            if name not in cols:
+                conn.execute(f"ALTER TABLE tracks ADD COLUMN {name} {decl}")
         conn.commit()
 
 
@@ -207,6 +212,15 @@ def _relative_energy(score, cuts):
     return 1 + sum(1 for c in cuts if score > c)
 
 
+def _has_col(row, name):
+    return name in row.keys()
+
+
+def _bass_version():
+    import bass
+    return bass.BASS_VERSION
+
+
 def _row_to_track(row, full=False, cuts=None):
     analysis = json.loads(row["analysis"]) if row["analysis"] else None
     user = json.loads(row["user"] or "{}")
@@ -224,6 +238,9 @@ def _row_to_track(row, full=False, cuts=None):
         "layer": user.get("layer", ""),
         "notes": user.get("notes", ""),
         "fromRekordbox": bool(user.get("rekordbox")),
+        "bass": _has_col(row, "bass_version") and row["bass_version"] == _bass_version(),
+        "stems": bool(_has_col(row, "stems_gain") and row["stems_gain"]),
+        "stemsGain": row["stems_gain"] if _has_col(row, "stems_gain") else None,
     }
     a = analysis or {}
     t["duration"] = a.get("duration")
@@ -279,6 +296,7 @@ def update_user(tid, fields):
         if not row:
             return None
         user = json.loads(row["user"] or "{}")
+        before = {k: user.get(k) for k in BASS_DEPENDS}
         for k, v in fields.items():
             if k not in USER_FIELDS:
                 continue
@@ -288,7 +306,14 @@ def update_user(tid, fields):
                 user[k] = v
         db().execute("UPDATE tracks SET user=? WHERE id=?", (json.dumps(user), tid))
         db().commit()
+        changed = any(before[k] != user.get(k) for k in BASS_DEPENDS)
+    if changed and fields.get("_reanalyzeBass", True):
+        analysis_queue.enqueue([tid], force=True, kind="bass")
     return get_track(tid)
+
+
+# Datos de los que depende la transcripción del bajo
+BASS_DEPENDS = ("bpm", "gridOffset", "camelot")
 
 
 def set_cues(tid, cues):
@@ -486,6 +511,40 @@ def detect_grid(y, sr, duration):
     return bpm, phase, env, env_t
 
 
+def kick_onsets(y, sr):
+    """Ataques fuertes en la banda del bombo (segundos)."""
+    import librosa
+    from scipy.signal import butter, sosfilt
+    low = sosfilt(butter(4, 150, "lowpass", fs=sr, output="sos"), y).astype(np.float32)
+    env = librosa.onset.onset_strength(y=low, sr=sr, hop_length=128, n_mels=32, fmax=400)
+    on = librosa.onset.onset_detect(onset_envelope=env, sr=sr, hop_length=128, units="time", backtrack=False)
+    if not len(on):
+        return on
+    strength = env[np.clip(librosa.time_to_frames(on, sr=sr, hop_length=128), 0, len(env) - 1)]
+    return on[strength > np.percentile(strength, 40)]
+
+
+def kick_alignment(onsets, bpm, offset):
+    """Fracción de golpes de bombo a menos de 30 ms de un beat del grid."""
+    if onsets is None or not len(onsets) or not bpm:
+        return 0.0
+    beat = 60.0 / bpm
+    d = ((np.asarray(onsets) - offset + beat / 2) % beat) - beat / 2
+    return float(np.mean(np.abs(d) < 0.03))
+
+
+def fix_offbeat(bpm, phase, y, sr):
+    """Si el grid quedó en el contratiempo (hi-hats, bajo sincopado), lo pasa al bombo."""
+    on = kick_onsets(y, sr)
+    period = 60.0 / bpm
+    here = kick_alignment(on, bpm, phase)
+    half = (phase + period / 2) % period
+    there = kick_alignment(on, bpm, half)
+    if there >= 0.3 and there > here + 0.1:
+        return half
+    return phase
+
+
 def detect_downbeat(bpm, phase, low, sr, duration, rms_frames, rms_rate):
     """Elige cuál de los 4 beats del compás es el '1'."""
     period = 60.0 / bpm
@@ -591,6 +650,7 @@ def analyze_file(path):
     waveform, wf_rate = compute_waveform(y, bands)
 
     bpm, phase, env, env_t = detect_grid(y, SR, duration)
+    phase = fix_offbeat(bpm, phase, y, SR)
     rms_rate = SR / ONSET_HOP
     rms = _frame_rms(bands[0] + bands[1], ONSET_HOP)
     grid_offset = detect_downbeat(bpm, phase, bands[0], SR, duration, rms, rms_rate)
@@ -635,6 +695,74 @@ def analyze_track(tid, force=False):
     return get_track(tid)
 
 
+# =============================================================================
+# Bajo: separación (stems) y transcripción
+# =============================================================================
+def effective_grid(tid):
+    """BPM, desplazamiento del grid y Camelot vigentes (con correcciones del usuario)."""
+    t = get_track(tid, full=False)
+    if not t or not t.get("bpm"):
+        return None
+    return float(t["bpm"]), float(t.get("gridOffset") or 0.0), t.get("camelot")
+
+
+def analyze_bass_track(tid, force=False):
+    import bass
+    with _db_lock:
+        row = db().execute("SELECT path, analysis_version, bass_version, stems_gain FROM tracks WHERE id=?",
+                           (tid,)).fetchone()
+    if not row:
+        raise KeyError(f"Tema {tid} no está en la biblioteca")
+    if row["analysis_version"] != ANALYSIS_VERSION:
+        raise ValueError("Primero hay que analizar el tema (BPM y beatgrid)")
+    if not force and row["bass_version"] == bass.BASS_VERSION:
+        return get_bass(tid)
+    grid = effective_grid(tid)
+    if not grid:
+        raise ValueError("El tema no tiene beatgrid")
+    bpm, offset, camelot = grid
+    # Los stems no dependen del grid ni de la tonalidad: se reutilizan si ya existen
+    want_stems = not (row["stems_gain"] and os.path.isfile(bass.stems_path(tid)))
+    try:
+        data = bass.analyze(row["path"], tid, bpm, offset, camelot, want_stems=want_stems)
+        if not want_stems:
+            data["stems"] = {"gain": row["stems_gain"], "channels": 4}
+        gain = (data.get("stems") or {}).get("gain")
+        with _db_lock:
+            db().execute("UPDATE tracks SET bass=?, bass_version=?, bass_error=NULL, stems_gain=? WHERE id=?",
+                         (json.dumps(data, separators=(",", ":")), bass.BASS_VERSION, gain, tid))
+            db().commit()
+    except Exception as e:
+        with _db_lock:
+            db().execute("UPDATE tracks SET bass_error=? WHERE id=?", (f"{type(e).__name__}: {e}", tid))
+            db().commit()
+        raise
+    return get_bass(tid)
+
+
+def get_bass(tid):
+    import bass
+    with _db_lock:
+        row = db().execute("SELECT bass, bass_version, bass_error, stems_gain FROM tracks WHERE id=?", (tid,)).fetchone()
+    if not row:
+        return None
+    data = json.loads(row["bass"]) if row["bass"] else None
+    stems_ok = bool(row["stems_gain"]) and os.path.isfile(bass.stems_path(tid))
+    return {
+        "id": tid,
+        "ready": bool(data) and row["bass_version"] == bass.BASS_VERSION,
+        "error": row["bass_error"],
+        "stems": {"url": f"stems/{tid}.ogg", "gain": row["stems_gain"]} if stems_ok else None,
+        "data": data,
+    }
+
+
+def stems_file(tid):
+    import bass
+    p = bass.stems_path(tid)
+    return p if os.path.isfile(p) else None
+
+
 def csv_key(name, camelot):
     """Formato de tonalidad del setlist.csv: 'Am (8m)' / 'C (8d)'."""
     if not name or not camelot:
@@ -643,55 +771,118 @@ def csv_key(name, camelot):
 
 
 # =============================================================================
-# Cola de análisis en segundo plano
+# Cola de análisis en segundo plano (prioridad baja para no molestar al audio)
 # =============================================================================
+def _lower_thread_priority():
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.SetThreadPriority(k32.GetCurrentThread(), -2)  # THREAD_PRIORITY_LOWEST
+    except Exception:
+        pass
+
+
 class AnalysisQueue:
+    """Tareas: ('full', id) = BPM/grid/tonalidad/forma de onda; ('bass', id) = stems + tablatura."""
+
     def __init__(self):
         self.lock = threading.Lock()
-        self.pending = []
-        self.status = {"running": False, "current": None, "done": 0, "total": 0, "errors": []}
+        self.pending = []   # [tid, kind, force]
+        self.status = {"running": False, "current": None, "kind": None, "done": 0, "total": 0, "errors": []}
         self.thread = None
+        self.paused = False
 
-    def enqueue(self, ids, force=False):
+    def enqueue(self, ids, force=False, kind="full", front=False):
         with self.lock:
             for i in ids:
-                if (i, force) not in self.pending:
-                    self.pending.append((i, force))
+                item = next((p for p in self.pending if p[0] == i and p[1] == kind), None)
+                if item:
+                    item[2] = item[2] or force
+                    if front:
+                        self.pending.remove(item)
+                        self.pending.insert(0, item)
+                    continue
+                if front:
+                    self.pending.insert(0, [i, kind, force])
+                else:
+                    self.pending.append([i, kind, force])
             self.status["total"] = self.status["done"] + len(self.pending)
             if not self.thread or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._run, daemon=True)
                 self.thread.start()
         return self.get_status()
 
-    def enqueue_unanalyzed(self):
+    def enqueue_unanalyzed(self, priority_ids=None):
+        import bass
         with _db_lock:
-            rows = db().execute("SELECT id FROM tracks WHERE missing=0 AND analysis_version<>?", (ANALYSIS_VERSION,)).fetchall()
-        return self.enqueue([r["id"] for r in rows])
+            full = [r["id"] for r in db().execute(
+                "SELECT id FROM tracks WHERE missing=0 AND analysis_version<>?", (ANALYSIS_VERSION,)).fetchall()]
+            todo_bass = [r["id"] for r in db().execute(
+                "SELECT id FROM tracks WHERE missing=0 AND analysis_version=? AND COALESCE(bass_version,0)<>? "
+                "AND bass_error IS NULL", (ANALYSIS_VERSION, bass.BASS_VERSION)).fetchall()]
+        if priority_ids:
+            rank = {tid: i for i, tid in enumerate(priority_ids)}
+            todo_bass.sort(key=lambda t: rank.get(t, len(rank)))
+            full.sort(key=lambda t: rank.get(t, len(rank)))
+        if full:
+            self.enqueue(full)
+        if todo_bass:
+            self.enqueue(todo_bass, kind="bass")
+        return self.get_status()
+
+    def counts(self):
+        with self.lock:
+            return {
+                "full": sum(1 for p in self.pending if p[1] == "full"),
+                "bass": sum(1 for p in self.pending if p[1] == "bass"),
+            }
 
     def get_status(self):
         with self.lock:
             s = dict(self.status)
             s["pending"] = len(self.pending)
+            s["pendingBass"] = sum(1 for p in self.pending if p[1] == "bass")
+            s["pendingFull"] = sum(1 for p in self.pending if p[1] == "full")
+            s["paused"] = self.paused
             s["errors"] = list(self.status["errors"][-10:])
             return s
 
+    def set_paused(self, paused):
+        self.paused = bool(paused)
+        return self.get_status()
+
     def _run(self):
+        _lower_thread_priority()
         with self.lock:
             self.status["running"] = True
         while True:
+            # En pausa (por ejemplo mientras se toca en vivo) no se arrancan tareas nuevas
+            while self.paused:
+                time.sleep(0.5)
             with self.lock:
                 if not self.pending:
-                    self.status.update(running=False, current=None, done=0, total=0)
+                    self.status.update(running=False, current=None, kind=None, done=0, total=0)
+                    self.thread = None  # así un enqueue que llegue ahora arranca otro hilo
                     return
-                tid, force = self.pending.pop(0)
+                # el análisis completo va antes: la tablatura lo necesita
+                idx = next((i for i, p in enumerate(self.pending) if p[1] == "full"), 0)
+                tid, kind, force = self.pending.pop(idx)
                 self.status["current"] = tid
+                self.status["kind"] = kind
             try:
-                analyze_track(tid, force=force)
-                print(f"[análisis] OK {tid}")
+                if kind == "full":
+                    analyze_track(tid, force=force)
+                    print(f"[análisis] OK {tid}")
+                    self.enqueue([tid], force=True, kind="bass")
+                else:
+                    analyze_bass_track(tid, force=force)
+                    print(f"[bajo] OK {tid}")
             except Exception as e:
                 traceback.print_exc()
                 with self.lock:
-                    self.status["errors"].append({"id": tid, "error": str(e)})
+                    self.status["errors"].append({"id": tid, "kind": kind, "error": str(e)})
             with self.lock:
                 self.status["done"] += 1
 

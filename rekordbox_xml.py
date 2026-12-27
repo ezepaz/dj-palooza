@@ -137,6 +137,23 @@ def grid_offset(tempo, bpm):
     return round(off, 4)
 
 
+def _rekordbox_grid_is_better(lib_id, rb_bpm, rb_off):
+    """True si el grid de rekordbox alinea igual o mejor que el análisis propio con el bombo."""
+    full = library.get_track(lib_id)
+    a = (full or {}).get('analysis') or {}
+    if not a.get('bpm') or not full.get('path'):
+        return True
+    try:
+        y = library.decode_mono(full['path'], library.SR)
+        onsets = library.kick_onsets(y, library.SR)
+    except Exception as e:
+        print(f"[rekordbox] no se pudo comparar el grid de {lib_id}: {e}")
+        return True
+    ours = library.kick_alignment(onsets, a['bpm'], a.get('gridOffset') or 0.0)
+    theirs = library.kick_alignment(onsets, rb_bpm, rb_off)
+    return theirs >= ours - 0.05
+
+
 def import_xml(xml_text, options):
     """options: grid, key, cues, cuesOverwrite, playlists (bools). Devuelve un informe."""
     tracks, playlists = parse(xml_text)
@@ -158,13 +175,19 @@ def import_xml(xml_text, options):
         if options.get('grid', True) and (t['tempo'] or t['bpm']):
             bpm = (t['tempo'][0]['bpm'] if t['tempo'] else None) or t['bpm']
             off = grid_offset(t['tempo'], bpm)
-            if bpm:
+            use_rb = bool(bpm)
+            if use_rb and off is not None and options.get('gridPolicy', 'best') == 'best':
+                # Se queda con el grid que mejor coincide con los golpes de bombo del audio
+                use_rb = _rekordbox_grid_is_better(lib_id, bpm, off)
+            if use_rb:
                 patch['bpm'] = round(bpm, 2)
                 rb_info['bpm'] = round(bpm, 2)
                 if off is not None:
                     patch['gridOffset'] = off
                     rb_info['gridOffset'] = off
                 stats['grid'] += 1
+            elif bpm:
+                stats['gridKept'] = stats.get('gridKept', 0) + 1
         if options.get('key', True):
             cam = to_camelot(t['tonality'])
             if cam:

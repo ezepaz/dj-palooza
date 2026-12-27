@@ -268,9 +268,16 @@
         const toggle = document.getElementById('btn-library-toggle');
         if (toggle) toggle.addEventListener('click', () => setOpen(!state.open));
         document.addEventListener('keydown', e => {
+            // Esc funciona también desde el buscador: primero borra la búsqueda, después cierra
+            if (e.key === 'Escape' && state.open) {
+                const box = $('#lib-search');
+                if (box && e.target === box && box.value) { box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); }
+                else setOpen(false);
+                e.preventDefault();
+                return;
+            }
             if (e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
             if (e.key === 'l' || e.key === 'L') { setOpen(!state.open); e.preventDefault(); }
-            if (e.key === 'Escape' && state.open) setOpen(false);
             if (e.key === 'Enter' && state.open && state.selected.size) { loadSelectedTo(null); e.preventDefault(); }
         });
         // La compatibilidad depende del deck que suena: refrescar cada tanto
@@ -283,6 +290,7 @@
         const t = document.getElementById('btn-library-toggle');
         if (t) t.classList.toggle('active', open);
         if (open) { render(); setTimeout(() => $('#lib-search') && $('#lib-search').focus(), 50); }
+        else if (document.activeElement && document.activeElement.id === 'lib-search') document.activeElement.blur(); // vuelven los atajos
         window.dispatchEvent(new Event('resize'));
     }
 
@@ -795,6 +803,8 @@
         all: () => state.tracks,
         reload: loadLibrary,
         open: () => setOpen(true),
+        toggle: () => setOpen(!state.open),
+        isOpen: () => state.open,
         refresh: () => { if (state.open) render(); },
         harmonicDistance, camelotOf
     };
