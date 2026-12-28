@@ -8,3 +8,12 @@ __pycache__/
 library.db
 library.db-journal
 cache/
+
+# Datos del usuario exportados de rekordbox y respaldos
+export-recordbox.xml
+respaldo/
+
+# Pruebas en Chrome: dependencias, perfiles y capturas
+tests/e2e/node_modules/
+tests/e2e/profile*/
+tests/e2e/*.png

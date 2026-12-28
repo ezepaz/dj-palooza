@@ -1,0 +1,201 @@
+// Prueba del looper sin cortes, stems y modo bajo en Chrome real (puerto 8010)
+const puppeteer = require('puppeteer-core');
+const path = require('path');
+const { BASE, CHROME } = require('./env');
+const TID = process.argv[2] || '2hC5ZmmCldc';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
+<audio id="local-player-a"></audio><audio id="local-player-b"></audio>
+<script>
+window.__tracks = {}; window.__lib = {};
+window.djApp = { deckTrack: id => window.__tracks[id] || null, state: () => ({ activeDeck: 'A', isTransitioning: false }) };
+window.djLibrary = { get: id => window.__lib[id] };
+</script>
+<script src="/audio-engine.js"></script>
+<script src="/deck-ui.js"></script>
+</body></html>`;
+
+(async () => {
+    const browser = await puppeteer.launch({
+        executablePath: CHROME,
+        headless: 'new',
+        args: ['--autoplay-policy=no-user-gesture-required'],
+        userDataDir: path.join(__dirname, 'profile-loop'),
+    });
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.type() + ': ' + m.text()); });
+    page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+    await page.setRequestInterception(true);
+    page.on('request', r => {
+        if (r.url().endsWith('/__looptest.html')) r.respond({ status: 200, contentType: 'text/html', body: PAGE });
+        else r.continue();
+    });
+    await page.goto(BASE + '/__looptest.html');
+    const ev = (fn, ...a) => page.evaluate(fn, ...a);
+
+    const info = await ev(async tid => {
+        const lib = (await (await fetch('/api/library')).json()).tracks;
+        const t = lib.find(x => x.id === tid);
+        window.__lib[tid] = Object.assign({ analyzed: true }, t);
+        window.__tracks.A = { title: t.title, libraryId: tid, bpm: t.bpm, entryBar: 1 };
+        djEngine.init({ A: document.getElementById('local-player-a'), B: document.getElementById('local-player-b') });
+        await djEngine.resume();
+        for (let i = 0; i < 50 && !djEngine.looperReady; i++) await new Promise(r => setTimeout(r, 100));
+        return { bpm: t.bpm, off: t.gridOffset, stems: t.stems, gain: t.stemsGain, looper: djEngine.looperReady, sr: djEngine.sampleRate };
+    }, TID);
+    console.log('info', JSON.stringify(info));
+
+    // Captura del master (canal izquierdo) con su cuadro de inicio
+    await ev(() => {
+        const ctx = djEngine.ctx;
+        const sp = ctx.createScriptProcessor(4096, 2, 2);
+        window.__cap = { on: false, blocks: [], start: null };
+        sp.onaudioprocess = e => {
+            if (!window.__cap.on) return;
+            const L = e.inputBuffer.getChannelData(0);
+            if (window.__cap.start === null) window.__cap.start = Math.round(e.playbackTime * ctx.sampleRate);
+            window.__cap.blocks.push(new Float32Array(L));
+        };
+        djEngine.masterOut.connect(sp);
+        sp.connect(ctx.destination);
+        window.__sp = sp;
+    });
+
+    // Carga del archivo de stems
+    await ev(async (tid, gain) => {
+        const el = document.getElementById('local-player-a');
+        djEngine.deck('A').setStems(true, gain);
+        el.src = 'stems/' + tid + '.ogg';
+        await new Promise(r => el.addEventListener('canplaythrough', r, { once: true }));
+    }, TID, info.gain);
+
+    const startAt = info.off + 40 * (240 / info.bpm); // compás 41
+    // Escenario 1: loop de 1 compás armado tocando de corrido (debería ser sin cortes desde la 1ª vuelta)
+    const r1 = await ev(async (t0) => {
+        const el = document.getElementById('local-player-a');
+        el.currentTime = t0;
+        await el.play();
+        await new Promise(r => setTimeout(r, 2500));
+        window.__cap.blocks = []; window.__cap.start = null; window.__cap.on = true;
+        const log = [];
+        djDecks.loopBars('A', 1);
+        const L = djDecks.D.A.loop;
+        const t1 = performance.now();
+        while (performance.now() - t1 < 9000) {
+            await new Promise(r => setTimeout(r, 50));
+            const wl = djDecks.D.A.wl;
+            if (wl && !log.find(x => x.at === wl.at)) log.push({ at: wl.at, len: wl.len, from: wl.from });
+        }
+        djDecks.loopExit('A');
+        await new Promise(r => setTimeout(r, 3000));
+        window.__cap.on = false;
+        return { loop: L, log, posAfter: djDecks.pos('A'), el: el.currentTime };
+    }, startAt);
+    console.log('escenario1', JSON.stringify(r1));
+
+    const analyze = () => ev(() => {
+        const sr = djEngine.sampleRate;
+        const n = window.__cap.blocks.reduce((a, b) => a + b.length, 0);
+        const x = new Float32Array(n);
+        let o = 0; window.__cap.blocks.forEach(b => { x.set(b, o); o += b.length; });
+        // Huecos: ventanas de 3 ms casi en silencio entre ventanas con señal
+        const W = Math.round(sr * 0.003);
+        const rms = [];
+        for (let i = 0; i + W <= n; i += W) { let s = 0; for (let j = i; j < i + W; j++) s += x[j] * x[j]; rms.push(Math.sqrt(s / W)); }
+        const gaps = [];
+        for (let i = 3; i < rms.length - 3; i++) {
+            const ctx = Math.max(rms[i - 3], rms[i + 3]);
+            if (ctx > 0.02 && rms[i] < ctx * 0.06) gaps.push(((window.__cap.start + i * W) / sr).toFixed(3));
+        }
+        // Saltos bruscos de muestra (clicks)
+        let maxJump = 0, jumps = 0;
+        for (let i = 1; i < n; i++) { const d = Math.abs(x[i] - x[i - 1]); if (d > maxJump) maxJump = d; if (d > 0.35) jumps++; }
+        return { seconds: (n / sr).toFixed(2), start: window.__cap.start, gaps: gaps.slice(0, 20), nGaps: gaps.length, maxJump: maxJump.toFixed(3), jumps };
+    });
+    console.log('analisis1', JSON.stringify(await analyze()));
+
+    // Repetición exacta entre vueltas: correlación de una vuelta con la siguiente
+    const rep = await ev((log) => {
+        if (!log.length) return null;
+        const sr = djEngine.sampleRate;
+        const n = window.__cap.blocks.reduce((a, b) => a + b.length, 0);
+        const x = new Float32Array(n);
+        let o = 0; window.__cap.blocks.forEach(b => { x.set(b, o); o += b.length; });
+        const { at, len } = log[0];
+        const s = window.__cap.start;
+        const out = [];
+        for (let k = 1; k <= 3; k++) {
+            const a0 = at + k * len - s + 400, b0 = a0 + len; // saltear el fundido
+            if (b0 + len - 800 > n) break;
+            let num = 0, da = 0, db = 0;
+            for (let i = 0; i < len - 800; i++) { const p = x[a0 + i], q = x[b0 + i]; num += p * q; da += p * p; db += q * q; }
+            out.push((num / Math.sqrt(da * db)).toFixed(5));
+        }
+        return out;
+    }, r1.log);
+    console.log('repeticion', JSON.stringify(rep));
+
+    // Escenario 2: loop justo después de un salto (1ª vuelta saltando, después sin cortes)
+    const r2 = await ev(async (t0) => {
+        const el = document.getElementById('local-player-a');
+        djDecks.seek('A', t0);
+        await new Promise(r => setTimeout(r, 600));
+        window.__cap.blocks = []; window.__cap.start = null; window.__cap.on = true;
+        djDecks.setLoop('A', djDecks.snapBeat('A', t0, 'floor'), djDecks.snapBeat('A', t0, 'floor') + 240 / djDecks.deckGrid('A').bpm, 1);
+        const log = [];
+        const t1 = performance.now();
+        while (performance.now() - t1 < 9000) {
+            await new Promise(r => setTimeout(r, 50));
+            const wl = djDecks.D.A.wl;
+            if (wl && !log.find(x => x.at === wl.at)) log.push({ at: wl.at, f: djEngine.frameNow() });
+        }
+        window.__cap.on = false;
+        djDecks.loopExit('A');
+        await new Promise(r => setTimeout(r, 500));
+        return { log };
+    }, startAt + 30);
+    console.log('escenario2', JSON.stringify(r2));
+    console.log('analisis2', JSON.stringify(await analyze()));
+
+    // Modo bajo / solo bajo: energía por bandas del master
+    const bands = await ev(async () => {
+        const ctx = djEngine.ctx;
+        const an = ctx.createAnalyser(); an.fftSize = 8192; an.smoothingTimeConstant = 0;
+        djEngine.masterOut.connect(an);
+        const buf = new Float32Array(an.frequencyBinCount);
+        const measure = async () => {
+            const acc = { low: 0, high: 0 }; let k = 0;
+            for (let i = 0; i < 25; i++) {
+                await new Promise(r => setTimeout(r, 80));
+                an.getFloatFrequencyData(buf);
+                let lo = 0, hi = 0;
+                for (let b = 0; b < buf.length; b++) {
+                    const f = b * ctx.sampleRate / an.fftSize, p = Math.pow(10, buf[b] / 10);
+                    if (f > 35 && f < 160) lo += p; else if (f > 600 && f < 8000) hi += p;
+                }
+                acc.low += lo; acc.high += hi; k++;
+            }
+            return { low: (10 * Math.log10(acc.low / k)).toFixed(1), high: (10 * Math.log10(acc.high / k)).toFixed(1) };
+        };
+        const res = {};
+        djEngine.setBassMode('normal'); await new Promise(r => setTimeout(r, 300)); res.normal = await measure();
+        djEngine.setBassMode('off'); await new Promise(r => setTimeout(r, 300)); res.sinBajo = await measure();
+        djEngine.setBassMode('solo'); await new Promise(r => setTimeout(r, 300)); res.soloBajo = await measure();
+        djEngine.setBassMode('normal');
+        // Eco: sigue sonando después de pausar
+        djDecks.toggleEcho('A', true);
+        await new Promise(r => setTimeout(r, 1200));
+        document.getElementById('local-player-a').pause();
+        djDecks.toggleEcho('A', false);
+        await new Promise(r => setTimeout(r, 400));
+        res.ecoCola = await measure();
+        await new Promise(r => setTimeout(r, 3500));
+        res.ecoFin = await measure();
+        return res;
+    });
+    console.log('bandas', JSON.stringify(bands));
+    console.log('errores', JSON.stringify(errors.slice(0, 20)));
+    await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });

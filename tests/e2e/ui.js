@@ -1,0 +1,141 @@
+// MODO BAJO (ganancias reales), HUD de bajo, hoja para imprimir, VJ, flujo del show,
+// biblioteca y atajos de teclado.
+const puppeteer = require('puppeteer-core');
+const path = require('path');
+const { BASE, CHROME } = require('./env');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let fails = 0;
+const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${name}${extra !== undefined ? ' — ' + JSON.stringify(extra) : ''}`); if (!ok) fails++; };
+
+(async () => {
+    const browser = await puppeteer.launch({
+        executablePath: CHROME, headless: 'new',
+        args: ['--autoplay-policy=no-user-gesture-required', '--window-size=1600,1000'],
+        defaultViewport: { width: 1600, height: 1000 }, userDataDir: path.join(__dirname, 'profile-ui'),
+    });
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', e => errors.push('pageerror: ' + e.message + ' @ ' + ((e.stack || '').split('\n').slice(1, 3).join(' | '))));
+    page.on('requestfailed', r => { const f = r.failure(); if (!f || !/ERR_ABORTED/.test(f.errorText)) errors.push('requestfailed: ' + r.url() + ' ' + (f && f.errorText)); });
+    await page.evaluateOnNewDocument(() => {
+        localStorage.setItem('dj_palooza_active_track', '4');
+        localStorage.removeItem('dj_palooza_bass');
+        // sin controlador: acceso MIDI vacío (como Chrome con permiso y nada enchufado)
+        navigator.requestMIDIAccess = () => Promise.resolve({ inputs: new Map(), outputs: new Map(), onstatechange: null });
+    });
+    await page.goto(BASE + '/', { waitUntil: 'load' });
+    const ev = (fn, ...a) => page.evaluate(fn, ...a);
+    const waitFor = async (fn, ms = 15000, arg) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await ev(fn, arg)) return true; await sleep(80); } return false; };
+    console.log('cargó:', await waitFor(() => window.djApp && window.djDecks && djApp.getSetlist().length && window.djLibrary && djLibrary.all().length && document.getElementById('local-player-a').readyState >= 1, 40000));
+    await ev(() => djPilot.setEnabled(false));
+    await page.keyboard.press('Space');
+    check('ESPACIO arranca la música', await waitFor(() => djDecks.isPlaying('A'), 5000));
+    await waitFor(() => djEngine.ctx && djEngine.ctx.currentTime > 0.6, 8000); // que el audio ya esté corriendo
+
+    // ---------------- MODO BAJO con stems: ganancias reales del motor
+    const g = () => ev(() => { const d = djEngine.deck('A'); return { stems: d.stems.on, no: +d.gNo.gain.value.toFixed(3), bass: +d.gBass.gain.value.toFixed(3), mode: djEngine.state.bassMode }; });
+    const g0 = await g();
+    check('deck A con stems (bajo separado)', g0.stems, g0);
+    await ev(() => djBass.toggleBassMode());
+    await sleep(450);
+    const g1 = await g();
+    check('MODO BAJO: el bajo original en 0 y el resto igual', g1.mode === 'off' && g1.bass === 0 && Math.abs(g1.no - g0.no) < 0.01, g1);
+    await ev(() => { document.getElementById('bh-basslevel').value = '30'; document.getElementById('bh-basslevel').dispatchEvent(new Event('input')); });
+    await sleep(450);
+    const g15 = await g();
+    check('control "dejar un poco de bajo" al 30 %', Math.abs(g15.bass - g0.bass * 0.3) < 0.02, g15);
+    await ev(() => { document.getElementById('bh-basslevel').value = '0'; document.getElementById('bh-basslevel').dispatchEvent(new Event('input')); });
+    await ev(() => djBass.toggleSolo());
+    await sleep(450);
+    const g2 = await g();
+    check('SOLO BAJO: solo el bajo', g2.mode === 'solo' && g2.no === 0 && g2.bass > 0.5, g2);
+    await ev(() => djBass.toggleSolo());
+    await sleep(450);
+    const g3 = await g();
+    check('volver a normal', g3.mode === 'normal' && Math.abs(g3.no - g0.no) < 0.01 && Math.abs(g3.bass - g0.bass) < 0.01, g3);
+
+    // ---------------- HUD de bajo
+    const hud = () => ev(() => ({ key: document.getElementById('bh-key').textContent.trim(), sub: document.getElementById('bh-key-sub').textContent.trim(), scale: document.getElementById('bh-scale').textContent.trim(), chord: document.getElementById('bh-chord').textContent.trim(), next: document.getElementById('bh-chord-next').textContent.trim(), tab: (() => { const c = document.querySelector('#bh-tab canvas') || document.getElementById('bh-tab'); if (!c || !c.getContext) return document.querySelectorAll('#bh-tab *').length; const x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < x.length; i += 16) if (x[i] > 0) n++; return n; })(), strings: document.getElementById('bh-strings').textContent.trim() }));
+    const h0 = await hud();
+    check('HUD: tonalidad, escala, acorde y tablatura dibujados', h0.key !== '—' && h0.scale.length > 5 && h0.tab > 10, h0);
+    await ev(() => document.getElementById('bh-names').click());
+    await sleep(300);
+    const h1 = await hud();
+    check('HUD: nombres C D E en escala y acordes', /^[A-G]/.test(h1.scale) && h0.scale !== h1.scale, { antes: h0.scale, despues: h1.scale, acorde: h1.chord });
+    await ev(() => document.getElementById('bh-names').click());
+    await ev(() => document.getElementById('bh-strings').click());
+    await sleep(300);
+    const h2 = await hud();
+    check('HUD: bajo de 5 cuerdas', /5/.test(h2.strings), h2.strings);
+    await ev(() => document.getElementById('bh-strings').click());
+    await page.screenshot({ path: path.join(__dirname, 'ui-hud.png') });
+
+    // ---------------- Hoja de bajo para imprimir
+    const popupP = new Promise(res => browser.once('targetcreated', t => res(t.page())));
+    await ev(() => djBass.printSheet());
+    const pop = await popupP;
+    let sheet = null;
+    for (let i = 0; i < 60 && pop; i++) {
+        sheet = await pop.evaluate(() => ({ sections: document.querySelectorAll('section').length, pres: document.querySelectorAll('pre').length, title: document.title, text: document.body.innerText.slice(0, 300) })).catch(() => null);
+        if (sheet && sheet.sections >= 40) break;
+        await sleep(500);
+    }
+    check('hoja de bajo: un bloque por tema con tonalidad, acordes y riffs', sheet && sheet.sections >= 40, sheet && { sections: sheet.sections, riffs: sheet.pres, title: sheet.title });
+    if (pop) { await pop.setViewport({ width: 1000, height: 1300 }); await pop.screenshot({ path: path.join(__dirname, 'ui-sheet.png') }); await pop.close(); }
+
+    // ---------------- VJ
+    await page.keyboard.press('v');
+    await sleep(1500);
+    const vj = await ev(() => ({ open: djVj.isOpen(), visible: getComputedStyle(document.getElementById('vj-stage')).display !== 'none' }));
+    check('V abre el VJ', vj.open && vj.visible, vj);
+    await page.screenshot({ path: path.join(__dirname, 'ui-vj.png') });
+    await page.keyboard.press('Escape');
+    await sleep(300);
+    check('Esc cierra el VJ', !(await ev(() => djVj.isOpen())));
+
+    // ---------------- Flujo del show
+    const ci = () => ev(() => djApp.getSetlist().findIndex(t => /animals/i.test(t.title)));
+    const c0 = await ci();
+    await ev(() => document.getElementById('btn-flow-delay').click());
+    await sleep(300);
+    const c1 = await ci();
+    check('Retrasar: la explosión se corre más tarde', c1 > c0, { antes: c0, despues: c1 });
+    await ev(() => document.getElementById('btn-flow-advance').click());
+    await sleep(300);
+    const c2 = await ci();
+    check('Adelantar: vuelve antes', c2 < c1, { antes: c1, despues: c2 });
+
+    // ---------------- Biblioteca
+    await page.keyboard.press('l');
+    await sleep(500);
+    check('L abre la biblioteca', await ev(() => document.body.classList.contains('library-open')));
+    const pick = await ev(() => { const cur = djApp.deckTrack('B'); const lib = djLibrary.all().find(l => (!cur || l.title !== cur.title) && l.bpm); return lib ? { id: lib.id, title: lib.title } : null; });
+    const r = await ev(id => djApp.loadLibraryTrack(djLibrary.get(id), 'B'), pick.id);
+    const loadedB = await waitFor(t => djApp.deckTrack('B') && djApp.deckTrack('B').title === t, 8000, pick.title);
+    check('cargar un tema de la biblioteca en el deck B', loadedB, { pick: pick.title, r });
+    await sleep(200);
+    await page.keyboard.type('xyz'); // escribe en el buscador
+    await page.keyboard.press('Escape'); // borra la búsqueda
+    const cleared = await ev(() => document.getElementById('lib-search').value === '' && document.body.classList.contains('library-open'));
+    await page.keyboard.press('Escape'); // cierra
+    await sleep(300);
+    check('Esc desde el buscador: borra y después cierra la biblioteca', cleared && !(await ev(() => document.body.classList.contains('library-open'))));
+
+    // ---------------- Atajos
+    await page.keyboard.press('p');
+    check('P prende el piloto', await ev(() => djPilot.isEnabled()));
+    await page.keyboard.press('p');
+    await page.keyboard.press('m');
+    await sleep(300);
+    const mixerOpen = await ev(() => document.body.classList.contains('mixer-open'));
+    await page.keyboard.press('m');
+    await sleep(300);
+    check('M abre y cierra la consola', mixerOpen !== (await ev(() => document.body.classList.contains('mixer-open'))));
+    await page.keyboard.press('Space');
+    check('ESPACIO pausa', await waitFor(() => !djDecks.isPlaying('A') && !djDecks.isPlaying('B'), 3000));
+
+    console.log('errores de la página:', [...new Set(errors)]);
+    console.log(fails ? `${fails} FALLAS` : 'TODO OK');
+    await browser.close();
+})().catch(e => { console.error('FALLO', e); process.exit(1); });
