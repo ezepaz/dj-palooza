@@ -4,13 +4,12 @@
 """
 import json
 import os
-import sys
 import tempfile
 import unittest
 
+import base_temporal  # noqa: F401  (antes que library: nunca la base real)
+
 TMP = tempfile.mkdtemp(prefix='djp-test-')
-os.environ['DJ_PALOOZA_DB'] = os.path.join(TMP, 'library.db')
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import library  # noqa: E402
 import rekordbox_xml  # noqa: E402
@@ -72,6 +71,7 @@ def user_of(tid):
 
 class RekordboxCapture(unittest.TestCase):
     def setUp(self):
+        base_temporal.verificar(library)
         with library._db_lock:
             for t in ('tracks', 'playlists', 'rekordbox', 'settings'):
                 library.db().execute(f"DELETE FROM {t}")

@@ -15,6 +15,7 @@ Usa solamente el formato XML que rekordbox exporta e importa de forma oficial
   (con beatgrid, tonalidad, hot cues y los compases IN/OUT como memory cues).
 """
 import json
+import math
 import os
 import re
 import time
@@ -175,6 +176,39 @@ def grid_offset(tempo, bpm):
     return round(off, 4)
 
 
+# -----------------------------------------------------------------------------
+# Línea de tiempo: rekordbox contra el audio de la app
+# -----------------------------------------------------------------------------
+# Los M4A (AAC) traen al principio unas muestras de arranque del codificador (1024 en los bajados
+# de YouTube) que el archivo marca para saltear. La app las saltea (PyAV y Chrome); rekordbox no.
+# Entonces, en los M4A, cada posición del XML (grilla, cues) cae ese tanto más tarde que el audio que
+# suena en la app. Medido el 28/12 con 25 temas que arrancan con un golpe: el primer beat de
+# rekordbox cae 20 ms (mediana) después del primer golpe del archivo, y el arranque es de 21,3 ms
+# (1024 muestras a 48 kHz). En AIFF y FLAC coinciden (±2 ms). En los MP3 con encabezado LAME
+# rekordbox se corre 25 o 50 ms según el archivo: no es fijo y no se toca.
+# Lo importado se guarda ya corrido (user.rekordbox.shift = lo que se restó). Las memorias, loops y
+# tempos guardados en user.rekordbox quedan como vinieron (solo se usan para exportar).
+MP4_EXTS = ('.m4a', '.mp4', '.m4b')
+
+
+def timeline_shift(path):
+    """Segundos que hay que restar a una posición de rekordbox para que caiga en el audio de la app."""
+    if not path or os.path.splitext(path)[1].lower() not in MP4_EXTS or not os.path.isfile(path):
+        return 0.0
+    try:
+        import av
+        with av.open(path) as f:
+            s = f.streams.audio[0]
+            for pk in f.demux(s):
+                if pk.pts is not None:
+                    shift = -float(pk.pts * s.time_base)
+                    # Solo un arranque de codificador (unos ms); otra cosa no está medida
+                    return round(shift, 6) if 0 < shift <= 0.1 else 0.0
+    except Exception as e:
+        print(f"[rekordbox] no se pudo leer el arranque de {path}: {e}")
+    return 0.0
+
+
 def _rekordbox_grid_is_better(lib_id, rb_bpm, rb_off):
     """True si el grid de rekordbox alinea igual o mejor que el análisis propio con el bombo."""
     full = library.get_track(lib_id)
@@ -271,13 +305,20 @@ def _hex(rgb):
 
 def apply_entry(lib_id, e, options, stats):
     """Pasa a un tema de la biblioteca lo que rekordbox sabía de él (según options)."""
+    _fix_track_timeline(lib_id, e)  # lo importado antes, al audio de la app (antes de mirar nada)
     user = _user(lib_id)
     rb_info = dict(user.get('rekordbox') or {})
     patch = {}
     tempo = e.get('tempo') or []
+    shift = 0.0
+    if options.get('grid', True) or options.get('cues', True):
+        shift = timeline_shift((library.get_track(lib_id) or {}).get('path'))
     if options.get('grid', True) and (tempo or e.get('bpm')):
         bpm = (tempo[0]['bpm'] if tempo else None) or e.get('bpm')
         off = grid_offset(tempo, bpm)
+        if off is not None and shift:
+            # Se resta sin dar la vuelta al compás: los compases quedan numerados como en rekordbox
+            off = round(off - shift, 4)
         use_rb = bool(bpm)
         if use_rb and off is not None and options.get('gridPolicy', 'best') == 'best':
             # Se queda con el grid que mejor coincide con los golpes de bombo del audio
@@ -288,6 +329,7 @@ def apply_entry(lib_id, e, options, stats):
             if off is not None:
                 patch['gridOffset'] = off
                 rb_info['gridOffset'] = off
+            rb_info['shift'] = shift
             stats['grid'] = stats.get('grid', 0) + 1
         elif bpm:
             stats['gridKept'] = stats.get('gridKept', 0) + 1
@@ -316,10 +358,14 @@ def apply_entry(lib_id, e, options, stats):
     if options.get('cues', True) and hot:
         current = (library.get_track(lib_id) or {}).get('cues') or []
         if not current or options.get('cuesOverwrite'):
-            cues = [{'slot': m['num'], 'time': m['start'], 'color': _hex(m['rgb']) if m.get('rgb') else UI_COLORS[m['num'] % 8],
+            cues = [{'slot': m['num'], 'time': round(max(0.0, m['start'] - shift), 4),
+                     'color': _hex(m['rgb']) if m.get('rgb') else UI_COLORS[m['num'] % 8],
                      'label': m['name']} for m in hot]
             library.set_cues(lib_id, cues)
             stats['cues'] = stats.get('cues', 0) + len(cues)
+            if 'shift' not in rb_info:
+                rb_info['shift'] = shift
+                library.update_user(lib_id, {'rekordbox': rb_info})
 
 
 def apply_stored(ids):
@@ -332,6 +378,54 @@ def apply_stored(ids):
             continue
         apply_entry(lib_id, e, {'grid': True, 'key': True, 'cues': True, 'meta': True, 'gridPolicy': 'best'}, stats)
         stats['applied'] += 1
+    return stats
+
+
+def _fix_track_timeline(lib_id, e):
+    """Lo que se importó de rekordbox antes de corregir el arranque de los M4A (28/12) pasa a la línea
+    de tiempo de la app. Solo se corre lo que sigue igual a como vino: una grilla o un cue que tocaste
+    quedan como están. `e` son los datos crudos del XML de ese tema. Devuelve los cues movidos, o None
+    si no había nada que hacer."""
+    full = library.get_track(lib_id) or {}
+    if os.path.splitext(full.get('path') or '')[1].lower() not in MP4_EXTS or not e:
+        return None
+    user = _user(lib_id)
+    rb = user.get('rekordbox')
+    if not isinstance(rb, dict) or 'shift' in rb:
+        return None
+    shift = timeline_shift(full['path'])
+    rb = dict(rb, shift=shift)
+    patch = {'rekordbox': rb, '_reanalyzeBass': False}
+    moved = 0
+    if shift:
+        if rb.get('gridOffset') is not None:
+            old = float(rb['gridOffset'])
+            rb['gridOffset'] = round(old - shift, 4)
+            if user.get('gridOffset') is not None and abs(float(user['gridOffset']) - old) < 0.0005:
+                patch['gridOffset'] = rb['gridOffset']
+        hot = {m['num']: m['start'] for m in e.get('marks') or [] if 0 <= m['num'] < 8 and m['type'] == 0}
+        cues = full.get('cues') or []
+        for c in cues:
+            if c.get('slot') in hot and abs(float(c['time']) - hot[c['slot']]) < 0.0005:
+                c['time'] = round(max(0.0, float(c['time']) - shift), 4)
+                moved += 1
+        if moved:
+            library.set_cues(lib_id, cues)
+    library.update_user(lib_id, patch)
+    return moved
+
+
+def fix_timeline():
+    """Al arrancar: todos los M4A con datos de rekordbox que todavía no se pasaron (ver arriba)."""
+    stats = {'fixed': 0, 'cues': 0}
+    for t in library.list_tracks():
+        if '.' + (t.get('ext') or '').lower().lstrip('.') not in MP4_EXTS:
+            continue
+        full = library.get_track(t['id']) or {}
+        moved = _fix_track_timeline(t['id'], library.rb_find(full.get('path')))
+        if moved is not None:
+            stats['fixed'] += 1
+            stats['cues'] += moved
     return stats
 
 
@@ -517,6 +611,8 @@ def export_xml(playlist_ids=None):
             attrs['Size'] = os.path.getsize(t['path'])
         attrs.update(_meta_attrs(t))
         rb = _user(tid).get('rekordbox') or {}
+        # Lo de la app está en el audio que suena; rekordbox cuenta también el arranque del AAC
+        shift = float(rb['shift']) if 'shift' in rb else timeline_shift(t['path'])
         rows.append('    <TRACK ' + ' '.join(f'{k}={quoteattr(str(v))}' for k, v in attrs.items()) + '>')
         tempos = rb.get('tempos') or []
         same_grid = (tempos and rb.get('bpm') == bpm and t.get('gridOffset') is not None
@@ -527,12 +623,17 @@ def export_xml(playlist_ids=None):
                 rows.append(f'      <TEMPO Inizio="{tp["start"]:.3f}" Bpm="{tp["bpm"]:.2f}" '
                             f'Metro={quoteattr(tp.get("metro") or "4/4")} Battito="{int(tp.get("beat") or 1)}"/>')
         elif bpm and t.get('gridOffset') is not None:
-            rows.append(f'      <TEMPO Inizio="{float(t["gridOffset"]):.3f}" Bpm="{bpm:.2f}" Metro="4/4" Battito="1"/>')
+            inizio, battito = float(t['gridOffset']) + shift, 1
+            if inizio < 0:
+                # La grilla empieza un pelito antes del audio: el primer beat que sí está
+                k = int(math.ceil(-inizio / (60.0 / bpm) - 1e-9))
+                inizio, battito = inizio + k * 60.0 / bpm, k % 4 + 1
+            rows.append(f'      <TEMPO Inizio="{inizio:.3f}" Bpm="{bpm:.2f}" Metro="4/4" Battito="{battito}"/>')
         used = set()
         for c in t.get('cues') or []:
             r, g, b = _rgb(c.get('color')) or HOT_COLORS[c['slot'] % 8]
             used.add(c['slot'])
-            rows.append(f'      <POSITION_MARK Name={quoteattr(c.get("label") or "")} Type="0" Start="{c["time"]:.3f}" '
+            rows.append(f'      <POSITION_MARK Name={quoteattr(c.get("label") or "")} Type="0" Start="{c["time"] + shift:.3f}" '
                         f'Num="{c["slot"]}" Red="{r}" Green="{g}" Blue="{b}"/>')
         # Memory cues y loops que trajo rekordbox
         for m in rb.get('memory') or []:
@@ -547,7 +648,7 @@ def export_xml(playlist_ids=None):
             off = float(t.get('gridOffset') or 0)
             for label, b_ in (('IN', t.get('entryBar')), ('OUT', t.get('exitBar'))):
                 if b_:
-                    rows.append(f'      <POSITION_MARK Name="{label}" Type="0" Start="{off + (int(b_) - 1) * bar:.3f}" Num="-1"/>')
+                    rows.append(f'      <POSITION_MARK Name="{label}" Type="0" Start="{max(0.0, off + (int(b_) - 1) * bar + shift):.3f}" Num="-1"/>')
         rows.append('    </TRACK>')
     out.append(f'  <COLLECTION Entries="{len(num)}">')
     out.extend(rows)

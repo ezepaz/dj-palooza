@@ -30,6 +30,17 @@ CACHE_DIR = os.path.join(BASE_DIR, "cache")
 TRANSCODE_DIR = os.path.join(CACHE_DIR, "transcode")
 
 ANALYSIS_VERSION = 1
+# Método de la grilla con que se analizó cada tema (queda en el análisis como "gridMethod").
+# 2 = grilla v2 (medio beat por el bombo, el 1 con varias pistas). No se subió ANALYSIS_VERSION
+# a propósito: los temas ya analizados usan la grilla de rekordbox (columna user) y re-analizar
+# todo los deja "sin analizar" un rato; los temas nuevos ya salen con v2.
+GRID_METHOD = 2
+# s: la envolvente de ataques sube después del golpe; la grilla se adelanta esto para quedar en el
+# ataque, como rekordbox. Medido el 28/12 en 161 temas: rekordbox pone el primer beat justo donde
+# empieza el primer golpe del archivo (AIFF/FLAC, ±2 ms) y nuestra fase caía 23 ms después (mediana;
+# M4A igual, con el arranque del AAC descontado). Con esto, error mediano 2,8 ms. Un bombo sintético
+# de ataque instantáneo da 14 ms, por eso la prueba con pista armada tolera 15.
+GRID_LAG = 0.023
 SR = 22050                 # frecuencia de análisis
 WF_HOP = 220               # muestras por punto de forma de onda (~100 por segundo)
 ONSET_HOP = 256
@@ -818,6 +829,92 @@ def downbeat_from_rms(bpm, phase, lr, sr, duration, rms_frames, rms_rate):
     return max(0.0, float(first)) if first > -0.02 else float(first + 4 * period)
 
 
+# -----------------------------------------------------------------------------
+# Grilla v2 (medida contra rekordbox con tools/eval_analysis.py, ver docs/CONTEXTO.md)
+# -----------------------------------------------------------------------------
+# s: cuánto después del beat se mira la energía para elegir el 1. Se probó 15 ms (la energía del golpe
+# sube un poco después del ataque) y 0 acertó igual o mejor en las dos carpetas medidas.
+DOWNBEAT_LAG = 0.0
+DOWNBEAT_WEIGHTS = {'flux': 1.0, 'change': 1.5, 'harm': 2.0, 'jumps': 2.0, 'start': 1.0}
+
+
+def kick_env(y, sr):
+    """Envolvente de ataques del bombo (graves), a la misma resolución que _onset_env."""
+    import librosa
+    from scipy.signal import butter, sosfilt
+    sub = sosfilt(butter(4, 150, "lowpass", fs=sr, output="sos"), y).astype(np.float32)
+    env = librosa.onset.onset_strength(y=sub, sr=sr, hop_length=ONSET_HOP, n_mels=32, fmax=400)
+    return env / (np.max(env) or 1.0)
+
+
+def _mean_at(env, sr, period, phase, duration):
+    t = phase + np.arange(0, int(duration / period) + 1) * period
+    t = t[t < duration]
+    return float(np.interp(t, np.arange(len(env)) * ONSET_HOP / sr, env).mean()) if len(t) else 0.0
+
+
+def offbeat_from_kick_env(bpm, phase, kenv, sr, duration):
+    """Grilla en el contratiempo: el bombo pega más fuerte medio beat después → se corre."""
+    period = 60.0 / bpm
+    half = (phase + period / 2) % period
+    return half if _mean_at(kenv, sr, period, half, duration) > _mean_at(kenv, sr, period, phase, duration) else phase
+
+
+def _norm4(v):
+    v = np.asarray(v, dtype=float)
+    s = v.sum()
+    return v / s if s > 0 else np.full(4, 0.25)
+
+
+def downbeat_evidence(bpm, phase, lr, sr, duration, rms_frames, rms_rate, chroma=None, chroma_t0=0.0,
+                      chroma_hop=2048, lag=DOWNBEAT_LAG):
+    """Para cada uno de los 4 beats del compás, cuánto parece el 1 según varias pistas."""
+    period = 60.0 / bpm
+    beats = phase + np.arange(0, int((duration - phase) / period) + 1) * period
+    if len(beats) < 8:
+        return None, beats
+    tb = beats + lag
+    lt = np.arange(len(lr)) * ONSET_HOP / sr
+    flux = np.maximum(0, np.diff(lr, prepend=lr[:1]))
+    at = np.interp(tb, lt, flux)
+    e = np.interp(tb, np.arange(len(rms_frames)) / rms_rate, rms_frames)
+    change = np.abs(np.diff(e, prepend=e[:1]))
+    ev = {'flux': np.array([at[j::4].mean() for j in range(4)]),
+          'change': np.array([change[j::4].mean() for j in range(4)]),
+          'harm': np.zeros(4), 'jumps': np.zeros(4), 'start': np.zeros(4)}
+    # Cambios de acorde: entre beats, el croma cambia más al llegar al 1
+    if chroma is not None and chroma.shape[1] > 8:
+        ct = chroma_t0 + np.arange(chroma.shape[1]) * chroma_hop / sr
+        idx = np.nonzero((beats >= ct[0]) & (beats <= ct[-1]))[0]
+        if len(idx) > 16:
+            cols = np.searchsorted(ct, beats[idx])
+            cs = np.array([chroma[:, a:max(b, a + 1)].mean(axis=1) for a, b in zip(cols[:-1], cols[1:])]).T
+            cs = cs / (np.linalg.norm(cs, axis=0, keepdims=True) + 1e-9)
+            nov = np.concatenate([[0], 1 - np.sum(cs[:, 1:] * cs[:, :-1], axis=0)])
+            ev['harm'] = np.array([nov[(j - idx[0]) % 4::4].mean() for j in range(4)])
+    # Entradas fuertes (drops, subidas): cada una vota por el beat donde pega
+    win = 4
+    rise = np.array([e[i:i + win].mean() - e[i - win:i].mean() if i >= win else 0.0 for i in range(len(e))])
+    for i in np.argsort(rise)[-6:]:
+        if rise[i] > 0:
+            ev['jumps'][i % 4] += rise[i]
+    # La música suele empezar en un 1
+    thr = 0.2 * np.median(e[e > 0]) if np.any(e > 0) else 0
+    strong = np.nonzero(e > thr)[0]
+    if len(strong):
+        ev['start'][strong[0] % 4] = 1.0
+    return ev, beats
+
+
+def downbeat_from_evidence(ev, beats, period, weights=None):
+    if ev is None:
+        return float(beats[0]) if len(beats) else 0.0
+    w = weights or DOWNBEAT_WEIGHTS
+    score = sum(w[k] * _norm4(ev[k]) for k in w)
+    j = int(np.argmax(score))
+    return float(beats[j] % (4 * period))
+
+
 def detect_key(y, sr):
     return key_from_chroma(key_chroma(y, sr))
 
@@ -897,11 +994,17 @@ def analyze_file(path):
     waveform, wf_rate = compute_waveform(y, bands)
 
     bpm, phase, env, env_t = detect_grid(y, SR, duration)
-    phase = fix_offbeat(bpm, phase, y, SR)
+    # Grilla v2: el medio beat lo decide el bombo; el 1, varias pistas (graves, acordes, entradas)
+    phase = offbeat_from_kick_env(bpm, phase, kick_env(y, SR), SR, duration)
     rms_rate = SR / ONSET_HOP
     rms = _frame_rms(bands[0] + bands[1], ONSET_HOP)
-    grid_offset = detect_downbeat(bpm, phase, bands[0], SR, duration, rms, rms_rate)
-    key, camelot, key_conf = detect_key(y, SR)
+    chroma = key_chroma(y, SR)
+    max_len = SR * 240
+    chroma_t0 = ((len(y) - max_len) // 2) / SR if len(y) > max_len else 0.0
+    ev, beats = downbeat_evidence(bpm, phase, _frame_rms(bands[0], ONSET_HOP), SR, duration, rms, rms_rate,
+                                  chroma, chroma_t0)
+    grid_offset = (downbeat_from_evidence(ev, beats, 60.0 / bpm) - GRID_LAG) % (240.0 / bpm)
+    key, camelot, key_conf = key_from_chroma(chroma)
     energy, energy_score = detect_energy(y, bands, env, duration)
     entry_bar, exit_bar = suggest_entry_exit(grid_offset, bpm, duration, rms, rms_rate)
 
@@ -909,6 +1012,7 @@ def analyze_file(path):
         "duration": round(duration, 3),
         "bpm": round(bpm, 2),
         "gridOffset": round(grid_offset, 4),
+        "gridMethod": GRID_METHOD,
         "key": key,
         "camelot": camelot,
         "keyConfidence": round(key_conf, 3),

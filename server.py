@@ -419,6 +419,10 @@ if __name__ == "__main__":
         if cap:
             print(f"rekordbox: guardados los datos de {cap['stored']} temas de {cap['file']} "
                   f"(metadatos nuevos en {cap['meta']} de la biblioteca; {cap['factory']} archivos de fábrica ignorados)")
+        fx = rekordbox_xml.fix_timeline()
+        if fx['fixed']:
+            print(f"rekordbox: {fx['fixed']} temas M4A pasados al audio de la app (grilla y {fx['cues']} cues "
+                  f"corridos lo que el codificador agrega al principio)")
         rb = rekordbox_xml.apply_stored(summary.get('addedIds'))
         if rb.get('applied'):
             print(f"rekordbox: {rb['applied']} temas nuevos entraron con su grilla, tonalidad y cues")

@@ -2,7 +2,7 @@
 DJ PALOOZA — Banco de pruebas del análisis (librosa) contra rekordbox, con caché de rasgos.
 
     python tools/eval_analysis.py export-recordbox.xml --cache CARPETA [--lib] [--folder Pen-Juampi]
-                                  [--limit 150] [--extract-only] [--variants actual,otra]
+                                  [--limit 150] [--extract-only] [--variants actual,v1]
 
 1) Extrae una sola vez por tema (a la caché, archivos .npz) lo que el análisis necesita del audio:
    envolvente de ataques, golpes de bombo, energía grave, cromas.
@@ -14,14 +14,18 @@ pruebas en Chrome (que miden tiempos).
 """
 import argparse
 import os
+import sqlite3
 import statistics
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 for v in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'NUMBA_NUM_THREADS'):
     os.environ.setdefault(v, '1')
+# Las funciones de análisis no necesitan base: que library.py nunca abra (ni cree tablas en) la real
+os.environ['DJ_PALOOZA_DB'] = os.path.join(tempfile.gettempdir(), 'djp-eval-vacia.db')
 
 import numpy as np  # noqa: E402
 
@@ -35,27 +39,51 @@ FEATURES_VERSION = 1
 # =============================================================================
 # Verdad de referencia (rekordbox)
 # =============================================================================
-def references(xml_path, lib_only, folder):
+def library_paths(db_path):
+    """Rutas de los temas de la biblioteca (base abierta en solo lectura)."""
+    con = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
+    try:
+        return [r[0] for r in con.execute("SELECT path FROM tracks WHERE missing=0")]
+    finally:
+        con.close()
+
+
+def references(xml_path, lib_db, folder):
     with open(xml_path, encoding='utf-8') as f:
         tracks, _ = rekordbox_xml.parse(f.read())
-    lib_paths = set()
-    if lib_only:
-        lib_paths = {os.path.normcase(library.get_path(t['id']) or '') for t in library.list_tracks()}
+    by_name = {}
+    if lib_db:
+        # Los temas de la biblioteca pueden ser copias en otra carpeta: se enlazan por nombre
+        for lp in library_paths(lib_db):
+            by_name.setdefault(os.path.basename(lp).lower(), lp)
     seen, out = set(), []
     for t in tracks.values():
         p = t.get('path')
-        if not p or rekordbox_xml.is_factory(p) or not os.path.isfile(p):
+        if not p or rekordbox_xml.is_factory(p):
+            continue
+        if lib_db:
+            p = by_name.get(os.path.basename(p).lower())
+            if not p:
+                continue
+        if not os.path.isfile(p):
             continue
         k = os.path.normcase(p)
-        if k in seen or (lib_only and k not in lib_paths) or (folder and folder.lower() not in k):
+        if k in seen or (folder and folder.lower() not in k):
             continue
         seen.add(k)
+        try:
+            if float((t.get('attrs') or {}).get('TotalTime') or 999) < 60:
+                continue  # samples y golpes sueltos: no son temas
+        except ValueError:
+            pass
         tempo = t.get('tempo') or []
         steady = bool(tempo) and max(x['bpm'] for x in tempo) - min(x['bpm'] for x in tempo) < 0.05
         bpm = (tempo[0]['bpm'] if tempo else None) or t.get('bpm')
+        off = rekordbox_xml.grid_offset(tempo, bpm) if tempo else None
+        if off is not None:
+            off -= rekordbox_xml.timeline_shift(p)  # M4A: rekordbox cuenta el arranque del AAC, la app no
         out.append({
-            'path': p, 'name': os.path.basename(p), 'bpm': bpm, 'steady': steady,
-            'offset': rekordbox_xml.grid_offset(tempo, bpm) if tempo else None,
+            'path': p, 'name': os.path.basename(p), 'bpm': bpm, 'steady': steady, 'offset': off,
             'camelot': rekordbox_xml.to_camelot(t.get('tonality')),
         })
     return out
@@ -117,8 +145,8 @@ def env_times(env):
     return np.arange(len(env)) * HOP / SR
 
 
-def v_actual(F):
-    """Lo que hace hoy la app (ANALYSIS_VERSION = 1)."""
+def v_v1(F):
+    """La grilla anterior (gridMethod 1): contratiempo por golpes sueltos, el 1 por la energía grave."""
     d = float(F['duration'])
     bpm, phase = library.grid_from_env(F['env'], env_times(F['env']), SR, d)
     phase = library.offbeat_from_onsets(bpm, phase, F['kick'])
@@ -127,12 +155,36 @@ def v_actual(F):
     return {'bpm': bpm, 'offset': off, 'camelot': cam}
 
 
-VARIANTS = {'actual': v_actual}
+def _grid_v2(F, lag=None, weights=None):
+    d = float(F['duration'])
+    bpm, phase = library.grid_from_env(F['env'], env_times(F['env']), SR, d)
+    phase = library.offbeat_from_kick_env(bpm, phase, F['env_low'], SR, d)
+    t0 = (d - 240.0) / 2 if d > 240 else 0.0
+    kw = {} if lag is None else {'lag': lag}
+    ev, beats = library.downbeat_evidence(bpm, phase, F['lr'], SR, d, F['rms'], SR / HOP, F['chroma'], t0, **kw)
+    off = library.downbeat_from_evidence(ev, beats, 60.0 / bpm, weights)
+    return bpm, (off - library.GRID_LAG) % (240.0 / bpm)   # al ataque, como analyze_file
+
+
+def v_actual(F):
+    """Lo que hace hoy la app (grilla v2, gridMethod 2): medio beat por el bombo, el 1 con varias pistas."""
+    bpm, off = _grid_v2(F)
+    return {'bpm': bpm, 'offset': off, 'camelot': library.key_from_chroma(F['chroma'])[1]}
+
+
+VARIANTS = {'actual': v_actual, 'v1': v_v1}
 
 
 def variant(fn):
     VARIANTS[fn.__name__[2:]] = fn
     return fn
+
+
+@variant
+def v_v2retardo(F):
+    """v2 mirando la energía 15 ms después del beat (se probó: acierta un poco menos que sin retardo)."""
+    bpm, off = _grid_v2(F, lag=0.015)
+    return {'bpm': bpm, 'offset': off, 'camelot': library.key_from_chroma(F['chroma'])[1]}
 
 
 # =============================================================================
@@ -214,8 +266,10 @@ def main():
     ap.add_argument('xml')
     ap.add_argument('--cache', required=True)
     ap.add_argument('--lib', action='store_true', help='solo los temas que están en la biblioteca')
+    ap.add_argument('--db', default=os.path.join(ROOT, 'library.db'), help='base de la biblioteca (se abre en solo lectura)')
     ap.add_argument('--folder', help='solo rutas que contengan este texto')
     ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--stride', type=int, default=1, help='uno de cada N temas (para repartir la muestra)')
     ap.add_argument('--extract-only', action='store_true')
     ap.add_argument('--no-extract', action='store_true', help='usar solo lo que ya está en la caché')
     ap.add_argument('--variants', default='actual')
@@ -224,7 +278,8 @@ def main():
     os.makedirs(args.cache, exist_ok=True)
     library._lower_thread_priority()
 
-    refs = references(args.xml, args.lib, args.folder)
+    refs = references(args.xml, args.db if args.lib else None, args.folder)
+    refs = sorted(refs, key=lambda r: r['path'].lower())[::max(1, args.stride)]
     if args.limit:
         refs = refs[:args.limit]
     print(f'{len(refs)} temas con archivo y datos de rekordbox')
