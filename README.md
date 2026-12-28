@@ -47,6 +47,10 @@ Funcionan como cualquier equipo de cabina:
   teclas `Z`/`N` y con el CUE del WeGO3.
 - **Loops:** 1 a 32 compases, ½ y ×2, IN/OUT a mano. **EXIT** sale del loop; sin loop, el mismo
   botón dice **RELOOP** y vuelve a activar el último. Los saltos (‹ ›) mueven el loop si está activo.
+- **SLIP** (barra de arriba, al lado de Q): con un loop tuyo puesto, el tema sigue corriendo por
+  abajo (una rayita amarilla en la forma de onda marca dónde va); al salir del loop vuelve justo ahí,
+  como si nunca hubieras loopeado. Vale para los loops de los botones y del controlador; los del
+  piloto (EXTENDER) no lo usan.
 - **SALTO:** tamaño del salto de los botones ‹ ›: 1 o 2 beats, o de 1 a 32 compases.
 - **FASE:** la rayita entre las dos formas de onda y el número de la barra de arriba muestran cuánto
   se adelanta (+) o se atrasa (−) el beat del otro deck contra el que está al aire. Verde: juntos
@@ -56,6 +60,18 @@ Funcionan como cualquier equipo de cabina:
   más cercano al cabezal sea el 1 del compás, **÷2 / ×2** y **− / +** corrigen el BPM (queda fijo el
   beat que tenés en el cabezal). Se guarda sola en la biblioteca y **DESHACER** vuelve a como estaba.
   Si tocás el BPM, SYNC se apaga en los dos decks.
+- **Efectos (FX A y FX B, en la barra de arriba):** uno por deck, a tempo con su grilla. Elegís el
+  efecto, la división en beats (‹ ›) y la cantidad (la barrita; en 0 no hace nada). **ON** tocado
+  queda prendido; **mantenido**, suena solo mientras lo tenés apretado. Se escuchan también por
+  auriculares (van antes del fader). Todo se puede asignar con MIDI LEARN.
+  - **FLANGER** y **PHASER:** barridos que dan una vuelta cada N beats (de 1 a 32).
+  - **TRANS:** corta el sonido a tempo (un corte cada ⅛ a 2 beats), siempre en la grilla.
+  - **ROLL:** repite el pedazo de N beats que está sonando (de 1/16 a 4), desde el próximo borde.
+    El tema sigue corriendo abajo: al soltar vuelve justo donde tenía que estar.
+  - **PING-PONG:** eco a tempo que va de un lado al otro; al apagarlo la cola se apaga sola.
+  - **CRUSH:** ensucia el sonido (menos bits); más perilla, más sucio.
+  - **ECO** y **REV** (botones de cada deck) siguen como siempre, con la cola que sigue sonando
+    aunque bajes el fader. Si usás un efecto mientras mezclás a mano, el piloto también lo aprende.
 
 ## Piloto automático
 
@@ -221,6 +237,11 @@ sin tocar su base interna. Los botones están en la barra lateral de la bibliote
   carpetas que todavía no agregaste, con un botón **AGREGAR**. Los temas entran ya con su grilla,
   tonalidad, cues y datos, y después se analizan de a poco. Si un archivo es copia de uno que ya
   está (mismo nombre y tamaño en otra carpeta), no se agrega dos veces.
+- **Los M4A quedan en el golpe:** rekordbox cuenta unos milisegundos de arranque que traen los M4A al
+  principio (21 ms en los bajados de YouTube) y dj-palooza no, así que su grilla y sus cues caían un
+  poquito tarde. Se corrigen solos al importar, al exportar vuelven a como los cuenta rekordbox, y lo
+  que ya habías importado se corrige una sola vez al arrancar el servidor (lo que tocaste vos queda
+  como está). Los compases se siguen numerando igual.
 - **Exportar XML:** la playlist o el set abierto (o toda la colección) en formato rekordbox, con
   beatgrid (el BPM variable de rekordbox si no tocaste la grilla), tonalidad, hot cues con su color,
   memory cues y loops, los compases IN/OUT como memory cues y los datos del tema (género,

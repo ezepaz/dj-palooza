@@ -958,13 +958,32 @@ body.mixer-open .mixer-panel { display: flex; }
 }
 .dk-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+    row-gap: 4px;
     font-size: 0.6rem;
     color: var(--text-muted);
     white-space: nowrap;
     overflow: hidden;
 }
+/* Efectos de beat (uno por deck) */
+.dk-fxu {
+    display: flex; align-items: center; gap: 4px; padding: 2px 5px;
+    border: 1px solid var(--mx-line); border-radius: 5px; background: rgba(255, 255, 255, 0.02);
+}
+.dk-fxus { display: flex; gap: 8px; margin-left: auto; }
+.dk-fxu-tag { font-weight: 700; letter-spacing: 0.08em; color: var(--text-primary); }
+.dk-fxu[data-deck="A"] .dk-fxu-tag { color: #f472b6; }
+.dk-fxu[data-deck="B"] .dk-fxu-tag { color: #22d3ee; }
+.dk-toolbar .dk-fxu-type { width: 84px; }
+.dk-fxu .mx-btn { padding: 2px 6px; min-width: 0; }
+.dk-fxu .mx-btn:disabled { opacity: 0.35; cursor: default; }
+.dk-fxu-beats { min-width: 30px; text-align: center; font: 600 0.62rem 'JetBrains Mono', monospace; color: var(--text-primary); }
+.dk-fxu-depth { width: 60px; accent-color: #f59e0b; }
+.dk-fxu-on { font-weight: 700; }
+.dk-fxu.on { border-color: #f59e0b; box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35) inset; }
+.dk-toolbar .dk-fxu .dk-fxu-on.active { background: #f59e0b; border-color: #f59e0b; color: #111; }
 .dk-tool-title { font-weight: 700; letter-spacing: 0.1em; color: var(--text-primary); }
 .dk-zoom-val { min-width: 28px; text-align: center; color: var(--text-primary); }
 .dk-sep { width: 1px; height: 16px; background: var(--mx-line); margin: 0 4px; }
@@ -975,6 +994,7 @@ body.mixer-open .mixer-panel { display: flex; }
 }
 .dk-toolbar .mx-btn.active { background: var(--color-accent); border-color: var(--color-accent); color: #fff; }
 .dk-q.active { background: #22c55e !important; border-color: #22c55e !important; color: #000 !important; }
+.dk-slip.active { background: #facc15 !important; border-color: #facc15 !important; color: #000 !important; }
 .dk-midi-status { color: #f59e0b; overflow: hidden; text-overflow: ellipsis; }
 .dk-flash {
     margin-left: auto; color: #fca5a5; opacity: 0; transition: opacity 0.3s;

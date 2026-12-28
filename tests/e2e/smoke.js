@@ -3,6 +3,8 @@ const puppeteer = require('puppeteer-core');
 const path = require('path');
 const { BASE, CHROME } = require('./env');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+let fails = 0;
+const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${name}${extra !== undefined ? ' — ' + JSON.stringify(extra) : ''}`); if (!ok) fails++; };
 
 (async () => {
     const browser = await puppeteer.launch({
@@ -69,5 +71,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     console.log('external requests:', external);
     console.log('http >= 400:', notFound);
     console.log('console errors/warnings:', errors);
+    check('sin pedidos a internet (todo local)', external.length === 0, external.slice(0, 3));
+    check('ningún archivo de la app falta (HTTP ≥ 400)', notFound.length === 0, notFound.slice(0, 3));
+    check('tipografías e íconos locales cargados', info.fonts.montserrat && info.fonts.mono && info.fonts.fa, info.fonts);
+    check('setlist cargado y dibujado', info.setlist > 0 && info.items === info.setlist, { setlist: info.setlist, items: info.items });
+    check('decks A y B con tema y audio listo', !!info.deckA.title && !!info.deckB.title && info.deckA.ready >= 1 && info.deckB.ready >= 1, { A: info.deckA.title, B: info.deckB.title });
+    check('HUD de bajo con tonalidad', !!(info.bhKey && info.bhKey.trim()), info.bhKey);
+    check('panel del piloto presente', !!(info.pilot && info.pilot.trim()));
+    check('sin errores de página', !errors.some(e => e.startsWith('pageerror')), errors.filter(e => e.startsWith('pageerror')).slice(0, 3));
+    console.log(fails ? `${fails} FALLAS` : 'TODO OK');
     await browser.close();
+    process.exitCode = fails ? 1 : 0;
 })().catch(e => { console.error('FALLO', e); process.exit(1); });

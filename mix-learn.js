@@ -183,6 +183,10 @@
             const beatSec = 60 / (D().effectiveBpm(e.deck) || 120);
             push(r, now, `${role}.echo`, { on: !!s.echo, beats: r3((s.echoTime || 0.5) / beatSec), fb: r3(s.echoFb || 0.55) });
         } else if (e.param === 'reverb') push(r, now, `${role}.reverb`, !!s.reverb);
+        else if (e.param === 'beatfx') {
+            const f = s.fx || {};
+            push(r, now, `${role}.fx`, { type: f.type, on: !!f.on, beats: f.beats, depth: r3(f.depth || 0) });
+        }
     }
 
     function pollLoops(r, now) {
@@ -419,6 +423,7 @@
         const filter = Math.max(laneRange(t.lanes['IN.filter']), laneRange(t.lanes['OUT.filter'])) > 0.25;
         const echo = t.events.some(e => /\.echo$/.test(e[1]) && e[2] && e[2].on);
         const reverb = t.events.some(e => /\.reverb$/.test(e[1]) && e[2]);
+        const fx = t.events.some(e => /\.fx$/.test(e[1]) && e[2] && e[2].on);
         const loop = t.events.some(e => /\.loop$/.test(e[1]));
         const parts = [t.bars < 1 ? 'corte' : `${Math.max(1, Math.round(t.bars))} comp.`];
         if (how.length) parts.push(how.join(' + '));
@@ -426,9 +431,10 @@
         if (filter) parts.push('filtro');
         if (echo) parts.push('eco');
         if (reverb) parts.push('reverb');
+        if (fx) parts.push('efectos');
         if (loop) parts.push('loop');
         if (!t.synced && t.bars >= 1) parts.push('sin sync');
-        return { swapBeat: r3(swapBeat), how, bass, filter, echo, reverb, loop, text: parts.join(' · ') };
+        return { swapBeat: r3(swapBeat), how, bass, filter, echo, reverb, fx, loop, text: parts.join(' · ') };
     }
 
     // -------------------------------------------------------------------------
@@ -565,6 +571,12 @@
     // -------------------------------------------------------------------------
     // Reproducir una mezcla tuya sobre dos temas (lo usa el piloto)
     // -------------------------------------------------------------------------
+    // Apaga el efecto de beat del deck (si estaba puesto)
+    function fxOff(id) {
+        const dk = D();
+        if (dk.fxState && dk.fxState(id).on) dk.setFx(id, { on: false });
+    }
+
     function player(tpl, O, I, scale = 1) {
         const roleDeck = role => (role === 'IN' ? I : O);
         const lanes = tpl.lanes || {};
@@ -613,6 +625,7 @@
                 const on = !!(v && v.on);
                 ed.setEcho(on, on ? { time: (60 / (dk.effectiveBpm(id) || 120)) * (v.beats || 0.5), feedback: v.fb } : {});
             } else if (p === 'reverb') ed.setReverb(!!v, 0.75);
+            else if (p === 'fx') { if (v && dk.setFx) dk.setFx(id, { type: v.type, beats: v.beats, depth: v.depth, on: !!v.on }); }
             else if (p === 'loop' && v > 0) {
                 const g = dk.deckGrid(id), L = dk.loopActive(id);
                 if (L) dk.setLoop(id, L.start, L.start + v * g.bar, v);
@@ -649,6 +662,7 @@
                 const ei0 = engine.deck(I);
                 if (ei0.state.echo) ei0.setEcho(false);
                 if (ei0.state.reverb) ei0.setReverb(false);
+                fxOff(I);
                 write('IN.fader', 0);
                 xfFrom = read('xf');
                 const to = valueAt(lanes.xf, 0);
@@ -685,6 +699,7 @@
                 KILLS.forEach(k => ed.toggleKill(k.slice(4).toLowerCase(), false));
                 if (ed.state.echo) ed.setEcho(false);
                 if (ed.state.reverb) ed.setReverb(false);
+                fxOff(O);
                 Object.keys(last).forEach(k => { if (k.startsWith('OUT.')) delete last[k]; });
             },
             // Fin de los ajustes del que entra: si quedó un loop tuyo puesto, se suelta en su borde

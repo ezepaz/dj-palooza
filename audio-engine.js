@@ -7,6 +7,8 @@
 //          → corte de graves (modo bajo sin stems) → EQ isolator 3 bandas (LR4)
 //          → filtro HPF/LPF → fader canal → crossfader → bus master → master → limitador
 //   (post-EQ/filtro, pre-fader) → envío CUE → bus auriculares
+//   (post-filtro, antes del fader y del CUE) → efectos de beat (FLANGER, PHASER, TRANS,
+//   ROLL, PING-PONG, CRUSH; apagados la señal pasa directo)
 //   (post-crossfader) → eco a tempo / envío de reverb → bus de efectos → master
 //   (la cola del eco sigue sonando aunque se baje el fader: "echo out")
 //
@@ -90,6 +92,346 @@
     }
 
     // ---------------------------------------------------------------------
+    // Efectos de beat (insert por deck, después del filtro: se escuchan también
+    // por auriculares). FLANGER y PHASER barren a tempo, TRANS corta a tempo,
+    // ROLL repite el pedazo que acaba de sonar mientras el tema sigue corriendo
+    // abajo (al soltar vuelve donde tenía que estar), PING-PONG es un eco que va
+    // de un lado al otro y CRUSH baja los bits. Apagados, la señal pasa directo.
+    // ---------------------------------------------------------------------
+    const FX_TYPES = ['flanger', 'phaser', 'trans', 'roll', 'pingpong', 'crush'];
+    const FX_X = 0.004; // s: fundido de entrada/salida de los efectos
+
+    // Cambio de un parámetro con rampa corta desde su valor en ese momento
+    function rampTo(param, v, ctx, at, dur = FX_X) {
+        const t = Math.max(at || 0, ctx.currentTime);
+        if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(t);
+        else { param.cancelScheduledValues(t); param.setValueAtTime(param.value, t); }
+        param.linearRampToValueAtTime(v, t + dur);
+    }
+    let softSquare = null;
+    // Cuadrada suave (−0,5..0,5) para los cortes del TRANS: sin clicks en los bordes
+    function softSquareCurve() {
+        if (softSquare) return softSquare;
+        const n = 1025, k = 9, c = new Float32Array(n);
+        for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = 0.5 * Math.tanh(k * x) / Math.tanh(k); }
+        return (softSquare = c);
+    }
+    const crushCurves = {};
+    function crushCurve(bits) {
+        if (crushCurves[bits]) return crushCurves[bits];
+        const n = 8193, half = Math.pow(2, bits - 1), c = new Float32Array(n);
+        for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.round(x * half) / half; }
+        return (crushCurves[bits] = c);
+    }
+    function dropNodes(nodes, ms) {
+        setTimeout(() => nodes.forEach(n => {
+            try { if (n.stop) n.stop(); } catch (e) { }
+            try { n.disconnect(); } catch (e) { }
+        }), ms);
+    }
+
+    class BeatFx {
+        constructor(engine) {
+            const ctx = engine.ctx;
+            this.engine = engine;
+            this.ctx = ctx;
+            this.input = ctx.createGain();
+            this.output = ctx.createGain();
+            this.dry = ctx.createGain();
+            this.input.connect(this.dry);
+            this.dry.connect(this.output);
+            this.state = { type: 'flanger', on: false, beats: 16, depth: 0.7 };
+            this.grid = { barT0: 0, beatSec: 0.5 };
+            this.unit = null;      // efecto sonando
+            this.rollLine = null;  // ROLL (loop-worklet.js): graba siempre lo último que sonó
+        }
+
+        // Grilla del deck: barT0 = tiempo del contexto de un 1 de compás (puede ser pasado),
+        // beatSec = duración del beat con el pitch
+        setGrid(g) {
+            if (this.state.type === 'roll') this._ensureRollLine();
+            if (!g || !(g.beatSec > 0) || !isFinite(g.barT0)) return;
+            const old = this.grid.beatSec;
+            this.grid = { barT0: g.barT0, beatSec: g.beatSec };
+            const u = this.unit;
+            if (u && u.retime && Math.abs(old - g.beatSec) / old > 0.001) u.retime();
+        }
+        period() { return Math.max(0.01, this.state.beats * this.grid.beatSec); }
+        // Borde de la división (en beats) en tiempo del contexto: el próximo, o el anterior con prev
+        boundary(div, prev) {
+            const g = this.grid, now = this.ctx.currentTime;
+            const P = Math.max(0.005, div * g.beatSec);
+            const k = (now - g.barT0) / P;
+            return g.barT0 + (prev ? Math.floor(k) : Math.ceil(k)) * P;
+        }
+
+        set({ type, on, beats, depth } = {}) {
+            const s = this.state;
+            if (type && FX_TYPES.includes(type) && type !== s.type) {
+                if (this.unit) this._stop();
+                s.type = type;
+            }
+            if (s.type === 'roll') this._ensureRollLine();
+            const beatsChanged = beats > 0 && beats !== s.beats;
+            if (beats > 0) s.beats = beats;
+            const depthChanged = depth !== undefined && clamp(depth, 0, 1) !== s.depth;
+            if (depth !== undefined) s.depth = clamp(depth, 0, 1);
+            const want = on === undefined ? s.on : !!on;
+            const u = this.unit;
+            if (want && u) {
+                if (beatsChanged && u.rebeat) u.rebeat();
+                else if (beatsChanged && u.retime) u.retime();
+                if (depthChanged && u.redepth) u.redepth();
+            }
+            if (want && !this.unit) this._start();
+            else if (!want && this.unit) this._stop();
+            s.on = want;
+        }
+
+        _start() {
+            const b = { flanger: this._flanger, phaser: this._phaser, trans: this._trans, roll: this._roll, pingpong: this._pingpong, crush: this._crush }[this.state.type];
+            this.unit = b.call(this);
+        }
+        _stop() {
+            const u = this.unit;
+            this.unit = null;
+            if (u) u.stop();
+        }
+
+        // Desconecta la entrada de un efecto cuando ya bajó (cortarla antes deja un click)
+        _unplug(node, ms) {
+            setTimeout(() => { try { this.input.disconnect(node); } catch (e) { } }, ms);
+        }
+
+        // Directo y efecto con el nivel de la perilla (0 = sin efecto)
+        _mix(wet, wetK, dryK, dur = 0.03) {
+            rampTo(wet.gain, wetK, this.ctx, 0, dur);
+            rampTo(this.dry.gain, dryK, this.ctx, 0, dur);
+        }
+
+        _flanger() {
+            const ctx = this.ctx, s = this.state;
+            const send = ctx.createGain(), wet = ctx.createGain();
+            wet.gain.value = 0;
+            const d = ctx.createDelay(0.05);
+            d.delayTime.value = 0.0065;                   // 3..10 ms (con realimentación no baja de un bloque)
+            const fb = ctx.createGain();
+            fb.gain.value = 0.55;
+            const lfo = ctx.createOscillator();
+            lfo.type = 'triangle';
+            lfo.frequency.value = 1 / this.period();
+            const lg = ctx.createGain();
+            lg.gain.value = 0.0035;
+            lfo.connect(lg); lg.connect(d.delayTime);
+            this.input.connect(send); send.connect(d); d.connect(fb); fb.connect(d); d.connect(wet); wet.connect(this.output);
+            lfo.start();
+            const lv = () => this._mix(wet, 0.6 * s.depth, 1 - 0.3 * s.depth);
+            lv();
+            return {
+                retime: () => lfo.frequency.setTargetAtTime(1 / this.period(), ctx.currentTime, 0.05),
+                redepth: lv,
+                stop: () => { this._mix(wet, 0, 1); this._unplug(send, 150); dropNodes([send, d, fb, wet, lfo, lg], 150); }
+            };
+        }
+
+        _phaser() {
+            const ctx = this.ctx, s = this.state;
+            const send = ctx.createGain(), wet = ctx.createGain();
+            wet.gain.value = 0;
+            const lfo = ctx.createOscillator();
+            lfo.type = 'sine';
+            lfo.frequency.value = 1 / this.period();
+            const lg = ctx.createGain();
+            lg.gain.value = 1700;                         // ± 1,4 octavas alrededor de 850 Hz
+            lfo.connect(lg);
+            const aps = [];
+            let prev = send;
+            for (let i = 0; i < 6; i++) {
+                const ap = ctx.createBiquadFilter();
+                ap.type = 'allpass';
+                ap.frequency.value = 850;
+                ap.Q.value = 0.55;
+                lg.connect(ap.detune);
+                prev.connect(ap);
+                prev = ap;
+                aps.push(ap);
+            }
+            prev.connect(wet); wet.connect(this.output);
+            this.input.connect(send);
+            lfo.start();
+            const lv = () => this._mix(wet, 0.6 * s.depth, 1 - 0.4 * s.depth);
+            lv();
+            return {
+                retime: () => lfo.frequency.setTargetAtTime(1 / this.period(), ctx.currentTime, 0.05),
+                redepth: lv,
+                stop: () => { this._mix(wet, 0, 1); this._unplug(send, 150); dropNodes([send, wet, lfo, lg].concat(aps), 150); }
+            };
+        }
+
+        // TRANS: el directo se corta a tempo. Arranca en el próximo borde (la primera mitad
+        // de cada vuelta suena, la segunda se corta). Coseno: arranca en la meseta, sin click.
+        _trans() {
+            const ctx = this.ctx, s = this.state;
+            const P = this.period();
+            const lfo = ctx.createOscillator();
+            lfo.setPeriodicWave(ctx.createPeriodicWave(new Float32Array([0, 1]), new Float32Array([0, 0]), { disableNormalization: true }));
+            lfo.frequency.value = 1 / P;
+            const sh = ctx.createWaveShaper();
+            sh.curve = softSquareCurve();
+            const lg = ctx.createGain();
+            lg.gain.value = s.depth;
+            lfo.connect(sh); sh.connect(lg); lg.connect(this.dry.gain);
+            let at = this.boundary(Math.min(s.beats, 1));
+            if (at < ctx.currentTime + 0.01) at += Math.min(s.beats, 1) * this.grid.beatSec;
+            const ts = at + P / 4;                        // el primer corte cae en at + P/2
+            const g = this.dry.gain;
+            rampTo(g, 1, ctx, 0, 0.01);
+            g.setValueAtTime(1, ts);
+            g.setValueAtTime(1 - s.depth / 2, ts);
+            lfo.start(ts);
+            return {
+                retime: () => lfo.frequency.setTargetAtTime(1 / this.period(), ctx.currentTime, 0.02),
+                redepth: () => {
+                    if (ctx.currentTime < ts) { lg.gain.value = s.depth; g.cancelScheduledValues(ts); g.setValueAtTime(1, ts); g.setValueAtTime(1 - s.depth / 2, ts); return; }
+                    rampTo(lg.gain, s.depth, ctx, 0, 0.02);
+                    rampTo(g, 1 - s.depth / 2, ctx, 0, 0.02);
+                },
+                stop: () => {
+                    rampTo(lg.gain, 0, ctx, 0, 0.006);
+                    rampTo(g, 1, ctx, 0, 0.006);
+                    dropNodes([lfo, sh, lg], 60);
+                }
+            };
+        }
+
+        // Memoria del ROLL: un AudioWorklet que graba siempre (hace falta el módulo del looper)
+        _ensureRollLine() {
+            if (this.rollLine) return this.rollLine;
+            if (!this.engine.looperReady) return null;
+            const ctx = this.ctx;
+            let node;
+            try {
+                node = new AudioWorkletNode(ctx, 'dj-roll', {
+                    numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+                    channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers',
+                    processorOptions: { seconds: 4.5 }
+                });
+            } catch (e) { return null; }
+            const wet = ctx.createGain();
+            wet.gain.value = 0;
+            this.input.connect(node); node.connect(wet); wet.connect(this.output);
+            this.rollLine = { node, wet, since: ctx.currentTime };
+            return this.rollLine;
+        }
+
+        // ROLL: el pedazo de la división que está sonando se repite desde su próximo borde,
+        // con precisión de muestra. El tema sigue corriendo abajo: al soltar vuelve el directo.
+        _roll() {
+            const ctx = this.ctx, s = this.state, R = this._ensureRollLine();
+            if (!R) return { stop: () => { } };           // sin AudioWorklet no hay ROLL
+            const sr = ctx.sampleRate, now = ctx.currentTime;
+            const len = Math.max(256, Math.round(clamp(this.period(), 0.02, 4) * sr));
+            const L = len / sr;
+            let b0 = this.boundary(s.beats, true);
+            let seam = b0 + L;
+            while (seam < now + 0.012 || b0 < R.since + 0.005) { b0 += L; seam += L; }
+            const atF = Math.round(seam * sr);
+            seam = atF / sr;
+            R.node.port.postMessage({ type: 'roll', from: atF - len, len, at: atF });
+            const wg = R.wet.gain, dg = this.dry.gain;
+            wg.cancelScheduledValues(now);
+            wg.setValueAtTime(wg.value, now);
+            wg.setValueAtTime(0, seam);
+            wg.linearRampToValueAtTime(s.depth, seam + FX_X);
+            dg.cancelScheduledValues(now);
+            dg.setValueAtTime(dg.value, now);
+            dg.setValueAtTime(1, seam);
+            dg.linearRampToValueAtTime(1 - s.depth, seam + FX_X);
+            const unit = {
+                seam, len: L,
+                redepth: () => {
+                    if (ctx.currentTime < seam + FX_X) return;
+                    rampTo(wg, s.depth, ctx, 0, 0.02);
+                    rampTo(dg, 1 - s.depth, ctx, 0, 0.02);
+                },
+                stop: () => {
+                    const t = ctx.currentTime;
+                    rampTo(wg, 0, ctx, t, FX_X);
+                    rampTo(dg, 1, ctx, t, FX_X);
+                    const stopF = Math.round((t + FX_X + 0.003) * sr);
+                    R.node.port.postMessage({ type: 'stop', at: stopF });
+                    if (stopF > atF) R.since = stopF / sr; // la memoria se vuelve a llenar desde ahí
+                }
+            };
+            // Otra división con el ROLL puesto: suelta y arranca de nuevo con la nueva
+            unit.rebeat = () => {
+                unit.stop();
+                setTimeout(() => { if (this.unit === unit) this.unit = this._roll(); }, 15);
+            };
+            return unit;
+        }
+
+        _pingpong() {
+            const ctx = this.ctx, s = this.state;
+            const send = ctx.createGain();
+            send.channelCount = 1;                        // a mono, y el eco va de un lado al otro
+            send.channelCountMode = 'explicit';
+            const T = clamp(this.period(), 0.03, 2);
+            const dL = ctx.createDelay(2.5), dR = ctx.createDelay(2.5);
+            dL.delayTime.value = dR.delayTime.value = T;
+            const fb = ctx.createGain();
+            const pL = ctx.createStereoPanner(), pR = ctx.createStereoPanner();
+            pL.pan.value = -1; pR.pan.value = 1;
+            const wet = ctx.createGain();
+            wet.gain.value = 0;
+            this.input.connect(send); send.connect(dL); dL.connect(pL); dL.connect(dR); dR.connect(pR); dR.connect(fb); fb.connect(dL);
+            pL.connect(wet); pR.connect(wet); wet.connect(this.output);
+            const lv = () => {
+                rampTo(wet.gain, 0.75 * s.depth, ctx, 0, 0.03);
+                rampTo(fb.gain, 0.3 + 0.3 * s.depth, ctx, 0, 0.03);
+            };
+            lv();
+            return {
+                retime: () => {
+                    const T2 = clamp(this.period(), 0.03, 2);
+                    dL.delayTime.setTargetAtTime(T2, ctx.currentTime, 0.04);
+                    dR.delayTime.setTargetAtTime(T2, ctx.currentTime, 0.04);
+                },
+                redepth: lv,
+                // Al apagarlo deja de entrar sonido y la cola se apaga sola
+                stop: () => {
+                    rampTo(send.gain, 0, ctx, 0, 0.01);
+                    const tail = Math.min(8, T * 24);
+                    rampTo(wet.gain, 0, ctx, ctx.currentTime + tail, 0.8);
+                    this._unplug(send, 50);
+                    dropNodes([send, dL, dR, fb, pL, pR, wet], (tail + 1) * 1000);
+                }
+            };
+        }
+
+        _crush() {
+            const ctx = this.ctx, s = this.state;
+            const send = ctx.createGain(), wet = ctx.createGain();
+            wet.gain.value = 0;
+            const sh = ctx.createWaveShaper();
+            sh.oversample = 'none';
+            const bits = () => Math.round(8 - 4 * s.depth);
+            let cur = bits();
+            sh.curve = crushCurve(cur);
+            this.input.connect(send); send.connect(sh); sh.connect(wet); wet.connect(this.output);
+            const lv = () => {
+                if (bits() !== cur) { cur = bits(); sh.curve = crushCurve(cur); }
+                this._mix(wet, s.depth, 1 - s.depth);
+            };
+            lv();
+            return {
+                redepth: lv,
+                stop: () => { this._mix(wet, 0, 1); this._unplug(send, 150); dropNodes([send, sh, wet], 150); }
+            };
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // Deck / canal
     // ---------------------------------------------------------------------
     class DeckChannel {
@@ -105,7 +447,8 @@
                 filter: 0, fader: 1, cue: false,
                 pitch: 0, pitchRange: 8, keylock: true,
                 bass: engine.state.bassMode || 'normal', echo: false, reverb: false,
-                echoTime: 0.5, echoFb: 0.55
+                echoTime: 0.5, echoFb: 0.55,
+                fx: { type: 'flanger', on: false, beats: 16, depth: 0.7 }
             };
             // Si el deck ya tenía cargado un archivo de stems antes de crear el motor
             const sg = parseFloat(mediaEl.dataset.stemsGain);
@@ -180,17 +523,21 @@
             this.eqSum.connect(this.hpf);
             this.hpf.connect(this.lpf);
 
+            // --- Efectos de beat (insert; apagados pasa directo) ---
+            this.fx = new BeatFx(engine);
+            this.lpf.connect(this.fx.input);
+
             // --- Fader de canal y crossfader ---
             this.fader = ctx.createGain();
             this.xfade = ctx.createGain();
-            this.lpf.connect(this.fader);
+            this.fx.output.connect(this.fader);
             this.fader.connect(this.xfade);
             this.xfade.connect(engine.masterBus);
 
             // --- Envío a auriculares (pre-fader) ---
             this.cueSend = ctx.createGain();
             this.cueSend.gain.value = 0;
-            this.lpf.connect(this.cueSend);
+            this.fx.output.connect(this.cueSend);
             this.cueSend.connect(engine.cueBus);
 
             // --- Medidor (post-fader, pre-crossfader) ---
@@ -317,6 +664,16 @@
             smoothSet(this.echoSend.gain, on ? 1 : 0, ctx, 0.006);
             this.engine._emit('change', { deck: this.id, param: 'echo' });
         }
+
+        // Efecto de beat: { type, on, beats, depth }; grid = { barT0, beatSec } (ver BeatFx)
+        setFx(opts = {}, grid) {
+            if (grid) this.fx.setGrid(grid);
+            this.fx.set(opts);
+            this.state.fx = Object.assign({}, this.fx.state);
+            this.engine._emit('change', { deck: this.id, param: 'beatfx' });
+        }
+        // La grilla del deck para los efectos (tempo y dónde cae el 1); sin evento
+        fxGrid(grid) { this.fx.setGrid(grid); }
 
         setReverb(on, amount = 0.7) {
             this.engine._ensureReverb();

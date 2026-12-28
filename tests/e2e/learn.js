@@ -1,6 +1,7 @@
 // El piloto aprende una mezcla hecha "a mano" con el WeGO3 (simulado por MIDI) y la repite.
 // 1) Mezcla a mano A→B: B arranca en el 1 del compás M (16 antes de la salida de A), SYNC,
-//    crossfader de A a B en 8 compases, graves: B sin graves hasta el compás 5, ahí A sin graves y B con.
+//    crossfader de A a B en 8 compases, graves: B sin graves hasta el compás 5, ahí A sin graves y B con;
+//    un PHASER en B del beat 8 al 12.
 // 2) Se guarda la mezcla (servidor) con lo esperado.
 // 3) El piloto (ESTILO Como vos) la repite en el pase siguiente: misma forma, en fase, a tiempo.
 // 4) Tomar el control en medio de una mezcla tuya, olvidarla desde la lista.
@@ -66,7 +67,7 @@ const START = parseInt(process.argv[2] || '4');
         cc14(0x10, 0);       // B sin graves
         cc14(0x15, 1);       // fader B arriba
         const startBeat = (M - 1) * 4;
-        let played = false, synced = false, swapped = false, stopped = false, lastXf = -1;
+        let played = false, synced = false, swapped = false, stopped = false, lastXf = -1, fxOn = false, fxOff = false;
         window.__djT = setInterval(() => {
             const b = djDecks.beatPos('A') - startBeat;
             if (!played && b >= -0.03) { send([0x91, 0x0B, 0x7F]); send([0x91, 0x0B, 0x00]); played = true; __dj.playAt = b; }
@@ -75,6 +76,8 @@ const START = parseInt(process.argv[2] || '4');
                 const x = Math.max(0, Math.min(1, b / 32));
                 if (Math.abs(x - lastXf) > 0.004 || (x === 1 && lastXf !== 1)) { cc14(0x1F, x); lastXf = x; }
             }
+            if (played && !fxOn && b >= 8) { djDecks.setFx('B', { type: 'phaser', beats: 4, depth: 0.5, on: true }); fxOn = true; }
+            if (fxOn && !fxOff && b >= 12) { djDecks.setFx('B', { on: false }); fxOff = true; }
             if (!swapped && b >= 16) { cc14(0x10, 0.5); cc14(0x0F, 0); swapped = true; __dj.swapAt = b; }
             if (!stopped && b >= 34) { send([0x90, 0x0B, 0x7F]); send([0x90, 0x0B, 0x00]); stopped = true; __dj.stopAt = b; }
         }, 15);
@@ -98,6 +101,11 @@ const START = parseInt(process.argv[2] || '4');
     ok(tpl.synced === true, 'sincronizada');
     ok(Math.abs(tpl.summary.swapBeat - 16) <= 0.3, 'cambio de graves en el beat 16 (compás 5)', tpl.summary.swapBeat);
     ok(/crossfader/.test(tpl.summary.text) && /graves en el compás 5/.test(tpl.summary.text), 'resumen', tpl.summary.text);
+    const fxEv = tpl.events.filter(e => e[1] === 'IN.fx'), iFx = fxEv.findIndex(e => e[2] && e[2].on);
+    const fxOnEv = fxEv[iFx], fxOffEv = iFx >= 0 ? fxEv.slice(iFx + 1).find(e => e[2] && !e[2].on) : null;
+    ok(fxOnEv && fxOffEv && fxOnEv[2].type === 'phaser' && fxOnEv[2].beats === 4 && Math.abs(fxOnEv[0] - 8) < 0.3 && Math.abs(fxOffEv[0] - 12) < 0.3,
+        'efecto aprendido: PHASER del que entra del beat 8 al 12', fxEv);
+    ok(/efectos/.test(tpl.summary.text), 'el resumen dice "efectos"', tpl.summary.text);
     const lx = tpl.lanes.xf, vAt = (L, b) => ev((L, b) => djLearn.valueAt(L, b), L, b);
     const xs = []; for (const b of [0, 8, 16, 24, 31]) xs.push(+(await vAt(lx, b)).toFixed(3));
     ok(xs.every((x, i) => Math.abs(x - [0, 8, 16, 24, 31][i] / 32) < 0.03), 'crossfader aprendido: rampa de 0 a 1 en 32 beats', xs);
@@ -131,7 +139,7 @@ const START = parseInt(process.argv[2] || '4');
         window.__logT = setInterval(() => {
             const tr = djPilot.transition();
             const row = { t: performance.now(), xf: djEngine.state.crossfader, phase: tr ? tr.phase : null, style: tr ? tr.style : null, manual: tr ? tr.manual : null, line: document.getElementById('pl-line1').textContent, focus: djPilot.focus() };
-            ['A', 'B'].forEach(id => { const s = djEngine.deck(id).state; row[id] = { play: djDecks.isPlaying(id), pos: djDecks.pos(id), beats: djDecks.hasTrack(id) ? djDecks.barInfo(id).beats : null, bpm: djDecks.effectiveBpm(id), rate: djEngine.deck(id).getRate(), low: s.low, hi: s.hi, fader: s.fader, filter: s.filter, killLow: s.killLow }; });
+            ['A', 'B'].forEach(id => { const s = djEngine.deck(id).state; row[id] = { play: djDecks.isPlaying(id), pos: djDecks.pos(id), beats: djDecks.hasTrack(id) ? djDecks.barInfo(id).beats : null, bpm: djDecks.effectiveBpm(id), rate: djEngine.deck(id).getRate(), low: s.low, hi: s.hi, fader: s.fader, filter: s.filter, killLow: s.killLow, fx: djDecks.fxState(id).on }; });
             if (tr) row.tr = { t0: tr.t0, I: tr.I, O: tr.O, entryPos: tr.entryPos, bars: tr.bars, beatMs: tr.beatMs, swapBeat: tr.swapBeat };
             window.__log.push(row);
         }, 20);
@@ -172,6 +180,9 @@ const START = parseInt(process.argv[2] || '4');
     const stopRow = log.find(r => r.t > trx.t0 && !r[O].play);
     ok(stopRow && Math.abs((stopRow.t - trx.t0) / trx.beatMs - tpl.bars * 4) < 0.4, 'el que sale para donde lo dejaste de escuchar vos (beat)', stopRow && +((stopRow.t - trx.t0) / trx.beatMs).toFixed(2));
     ok(rows.some(r => /COMO VOS \d+\/8/.test(r.line)), 'línea: COMO VOS n/8');
+    const fxRows = rows.filter(r => r[I].fx);
+    const fxSpan = fxRows.length ? [+beatOf(fxRows[0]).toFixed(2), +beatOf(fxRows[fxRows.length - 1]).toFixed(2)] : null;
+    ok(fxSpan && Math.abs(fxSpan[0] - 8) < 0.4 && Math.abs(fxSpan[1] - 12) < 0.4, 'el efecto del que entra se prende y se apaga donde lo hiciste vos (beats)', fxSpan);
     const after = await ev(() => ({ A: djEngine.deck('A').state, B: djEngine.deck('B').state, tail: !!djPilot.tail(), auto: djPilot.automating() }));
     ok(Math.abs(after[O].low - 0.5) < 0.001 && after[O].filter === 0 && !after[O].killLow, 'el que salió quedó neutro', { low: after[O].low });
     ok(Math.abs(after[I].low - 0.5) < 0.01 && Math.abs(after[I].hi - 0.5) < 0.01, 'el que entró quedó con los graves', { low: after[I].low });

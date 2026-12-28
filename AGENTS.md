@@ -59,8 +59,12 @@ node tests/e2e/correr.js pilot     # una sola
 
 Las pruebas usan Chrome de verdad (`CHROME_PATH` si no está en el lugar de siempre) y necesitan la
 biblioteca analizada del usuario (los temas del setlist con grilla y stems). Cada prueba imprime
-`OK`/`FALLA` por control. Ver [tests/e2e/README.md](tests/e2e/README.md). Python: `python -m py_compile`
-y las pruebas de `tests/` si existen.
+`OK`/`FALLA` por control. Ver [tests/e2e/README.md](tests/e2e/README.md).
+
+Python: `python -m unittest discover -s tests`. **Cada prueba de Python importa primero
+`base_temporal`** (antes que `library`): `library` lee `DJ_PALOOZA_DB` una sola vez, y una prueba que lo
+importe sin base temporal hace que todas usen la base real. Pasó el 28/12 y vació `library.db` (se
+recuperó del archivo). `base_temporal.verificar(library)` va antes de borrar tablas.
 
 ## Arquitectura
 
@@ -69,11 +73,11 @@ este orden (cada uno puede usar los anteriores, y los posteriores solo en tiempo
 
 | Archivo | Global | Qué hace |
 |---|---|---|
-| `audio-engine.js` | `djEngine` | Web Audio: por deck trim, EQ de 3 bandas con kill (LR4), filtro, fader, eco, reverb, stems (bajo aparte), cue por auriculares, crossfader con curvas, limitador, grabación. Emite `change` por cada control. |
-| `loop-worklet.js` | — | AudioWorklet: graba lo que suena y repite la frase exacta (loops sin cortes). |
+| `audio-engine.js` | `djEngine` | Web Audio: por deck trim, EQ de 3 bandas con kill (LR4), filtro, efectos de beat (`BeatFx`: FLANGER, PHASER, TRANS, ROLL, PING-PONG, CRUSH), fader, eco, reverb, stems (bajo aparte), cue por auriculares, crossfader con curvas, limitador, grabación. Emite `change` por cada control. |
+| `loop-worklet.js` | — | AudioWorklets: `dj-looper` graba lo que suena y repite la frase exacta (loops sin cortes); `dj-roll` es el ROLL de los efectos. |
 | `midi-learn.js` | `djMidi` | MIDI LEARN para cualquier controlador. |
 | `mixer-ui.js` | `djMixerUI` | Mixer en pantalla. |
-| `deck-ui.js` | `djDecks` | Decks: `<audio>` por deck, formas de onda, grilla (`gridFor`), SYNC con seguimiento de fase, hot cues, loops, saltos, CUE, nudge, eco/reverb. |
+| `deck-ui.js` | `djDecks` | Decks: `<audio>` por deck, formas de onda, grilla (`gridFor`) y su editor, SYNC con seguimiento de fase, medidor de fase, hot cues, loops, SLIP, saltos, CUE estilo CDJ, nudge, eco/reverb, efectos de beat (FX A/B), historial de reproducciones. |
 | `library-ui.js` | `djLibrary` | Biblioteca (`/api/library`), playlists, armado de sets, compatibilidad armónica, importar/exportar XML de rekordbox. |
 | `bass-ui.js` | `djBass` | HUD de bajo (tonalidad, escala, acordes, tablatura, mástil), MODO BAJO/SOLO BAJO, hoja de bajo para imprimir. |
 | `autopilot.js` | `djPilot` | Piloto automático: plan (cuándo y cómo mezclar), transición paso a paso, estilos, EXTENDER, MEZCLAR YA, SALTAR. |
@@ -89,7 +93,7 @@ Python:
 | `server.py` | Servidor HTTP con rangos (audio), estáticos y API `/api/...` (ver abajo). |
 | `library.py` | Escaneo de carpetas, SQLite (`library.db`), análisis con librosa (BPM y grilla, downbeat, tonalidad Krumhansl, energía, entrada/salida, forma de onda), cola de análisis en segundo plano. |
 | `bass.py` | Separación del bajo (stems), transcripción (pyin) a tablatura, acordes por compás, secciones y riffs. |
-| `rekordbox_xml.py` | Importar/exportar el XML oficial de rekordbox. |
+| `rekordbox_xml.py` | Importar/exportar el XML oficial de rekordbox; guarda todo el XML; en los M4A pasa las posiciones a la línea de tiempo de la app (`timeline_shift`: rekordbox cuenta el arranque del AAC). |
 | `set_builder.py` | Ordena sets (búsqueda con poda + recocido simulado) por tonalidad, BPM y capas. |
 
 API principal: `GET /api/library`, `GET|POST /api/track/<id>` (datos del usuario, pisa al análisis),

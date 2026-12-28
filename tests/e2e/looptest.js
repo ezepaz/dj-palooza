@@ -4,6 +4,8 @@ const path = require('path');
 const { BASE, CHROME } = require('./env');
 const TID = process.argv[2] || '2hC5ZmmCldc';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+let fails = 0;
+const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${name}${extra !== undefined ? ' — ' + JSON.stringify(extra) : ''}`); if (!ok) fails++; };
 
 const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
 <audio id="local-player-a"></audio><audio id="local-player-b"></audio>
@@ -88,14 +90,15 @@ window.djLibrary = { get: id => window.__lib[id] };
             const wl = djDecks.D.A.wl;
             if (wl && !log.find(x => x.at === wl.at)) log.push({ at: wl.at, len: wl.len, from: wl.from });
         }
+        const exitF = djEngine.frameNow();
         djDecks.loopExit('A');
         await new Promise(r => setTimeout(r, 3000));
         window.__cap.on = false;
-        return { loop: L, log, posAfter: djDecks.pos('A'), el: el.currentTime };
+        return { loop: L, log, exitF, posAfter: djDecks.pos('A'), el: el.currentTime };
     }, startAt);
     console.log('escenario1', JSON.stringify(r1));
 
-    const analyze = () => ev(() => {
+    const analyze = (fromF = 0) => ev(fromF => {
         const sr = djEngine.sampleRate;
         const n = window.__cap.blocks.reduce((a, b) => a + b.length, 0);
         const x = new Float32Array(n);
@@ -107,17 +110,21 @@ window.djLibrary = { get: id => window.__lib[id] };
         const gaps = [];
         for (let i = 3; i < rms.length - 3; i++) {
             const ctx = Math.max(rms[i - 3], rms[i + 3]);
-            if (ctx > 0.02 && rms[i] < ctx * 0.06) gaps.push(((window.__cap.start + i * W) / sr).toFixed(3));
+            if (ctx > 0.02 && rms[i] < ctx * 0.06 && window.__cap.start + i * W >= fromF) gaps.push(((window.__cap.start + i * W) / sr).toFixed(3));
         }
         // Saltos bruscos de muestra (clicks)
         let maxJump = 0, jumps = 0;
         for (let i = 1; i < n; i++) { const d = Math.abs(x[i] - x[i - 1]); if (d > maxJump) maxJump = d; if (d > 0.35) jumps++; }
         return { seconds: (n / sr).toFixed(2), start: window.__cap.start, gaps: gaps.slice(0, 20), nGaps: gaps.length, maxJump: maxJump.toFixed(3), jumps };
-    });
-    console.log('analisis1', JSON.stringify(await analyze()));
+    }, fromF);
+    const a1 = await analyze();
+    console.log('analisis1', JSON.stringify(a1));
+    check('looper sin cortes disponible', info.looper);
+    check('loop de 1 compás tocando de corrido: el looper se activa', r1.log.length >= 1, r1.log.length);
+    check('...sin huecos en el audio', a1.nGaps === 0, a1.gaps.slice(0, 5));
 
     // Repetición exacta entre vueltas: correlación de una vuelta con la siguiente
-    const rep = await ev((log) => {
+    const rep = await ev((log, exitF) => {
         if (!log.length) return null;
         const sr = djEngine.sampleRate;
         const n = window.__cap.blocks.reduce((a, b) => a + b.length, 0);
@@ -126,16 +133,18 @@ window.djLibrary = { get: id => window.__lib[id] };
         const { at, len } = log[0];
         const s = window.__cap.start;
         const out = [];
-        for (let k = 1; k <= 3; k++) {
+        for (let k = 0; k <= 3; k++) {
             const a0 = at + k * len - s + 400, b0 = a0 + len; // saltear el fundido
-            if (b0 + len - 800 > n) break;
+            // Las dos vueltas enteras dentro del loop (después de salir, el tema sigue de corrido)
+            if (b0 + len - 800 > n || at + (k + 2) * len > exitF) break;
             let num = 0, da = 0, db = 0;
             for (let i = 0; i < len - 800; i++) { const p = x[a0 + i], q = x[b0 + i]; num += p * q; da += p * p; db += q * q; }
             out.push((num / Math.sqrt(da * db)).toFixed(5));
         }
         return out;
-    }, r1.log);
+    }, r1.log, r1.exitF);
     console.log('repeticion', JSON.stringify(rep));
+    check('cada vuelta repite exactamente la anterior', !!rep && rep.length >= 2 && rep.every(c => +c > 0.99), rep);
 
     // Escenario 2: loop justo después de un salto (1ª vuelta saltando, después sin cortes)
     const r2 = await ev(async (t0) => {
@@ -157,7 +166,11 @@ window.djLibrary = { get: id => window.__lib[id] };
         return { log };
     }, startAt + 30);
     console.log('escenario2', JSON.stringify(r2));
-    console.log('analisis2', JSON.stringify(await analyze()));
+    // La 1ª vuelta salta (el principio del loop no llegó a grabarse); desde que entra el looper, sin cortes
+    const a2 = await analyze(r2.log.length ? r2.log[0].at - Math.round(0.02 * info.sr) : 0);
+    console.log('analisis2', JSON.stringify(a2));
+    check('loop justo después de un salto: el looper entra', r2.log.length >= 1, r2.log.length);
+    check('...y desde ahí, sin huecos en el audio', a2.nGaps === 0, a2.gaps.slice(0, 5));
 
     // Modo bajo / solo bajo: energía por bandas del master
     const bands = await ev(async () => {
@@ -180,10 +193,15 @@ window.djLibrary = { get: id => window.__lib[id] };
             return { low: (10 * Math.log10(acc.low / k)).toFixed(1), high: (10 * Math.log10(acc.high / k)).toFixed(1) };
         };
         const res = {};
+        // Con un loop de 1 compás andando, los tres modos miden exactamente el mismo audio
+        djDecks.loopBars('A', 1);
+        for (let i = 0; i < 80 && !djDecks.D.A.wl; i++) await new Promise(r => setTimeout(r, 50));
+        res.looper = !!djDecks.D.A.wl;
         djEngine.setBassMode('normal'); await new Promise(r => setTimeout(r, 300)); res.normal = await measure();
         djEngine.setBassMode('off'); await new Promise(r => setTimeout(r, 300)); res.sinBajo = await measure();
         djEngine.setBassMode('solo'); await new Promise(r => setTimeout(r, 300)); res.soloBajo = await measure();
         djEngine.setBassMode('normal');
+        djDecks.loopExit('A');
         // Eco: sigue sonando después de pausar
         djDecks.toggleEcho('A', true);
         await new Promise(r => setTimeout(r, 1200));
@@ -197,5 +215,17 @@ window.djLibrary = { get: id => window.__lib[id] };
     });
     console.log('bandas', JSON.stringify(bands));
     console.log('errores', JSON.stringify(errors.slice(0, 20)));
+    const db = (x, k) => parseFloat(x[k]);
+    // Sin el stem de bajo, los graves bajan lo que aporta el bajo (lo que suena en SOLO BAJO). Cuánto depende
+    // del tema (con mucho bombo, poco): se calcula de las mismas medidas, sobre el mismo compás en loop.
+    const lin = v => Math.pow(10, parseFloat(v) / 10);
+    const expected = 10 * Math.log10(Math.max(1e-6, 1 - lin(bands.soloBajo.low) / lin(bands.normal.low)));
+    check('MODO BAJO saca el bajo (stems)', bands.looper && expected < -1 && db(bands.sinBajo, 'low') <= db(bands.normal, 'low') + expected + 0.5,
+        { normal: bands.normal.low, sinBajo: bands.sinBajo.low, soloBajo: bands.soloBajo.low, esperado: expected.toFixed(1) });
+    check('SOLO BAJO saca lo demás', db(bands.soloBajo, 'high') < db(bands.normal, 'high') - 10, { normal: bands.normal.high, soloBajo: bands.soloBajo.high });
+    check('el eco sigue sonando después de pausar y después se apaga', db(bands.ecoCola, 'high') > db(bands.ecoFin, 'high') + 10, { cola: bands.ecoCola.high, fin: bands.ecoFin.high });
+    check('sin errores en la página', !errors.some(e => e.startsWith('pageerror')), errors.slice(0, 3));
+    console.log(fails ? `${fails} FALLAS` : 'TODO OK');
     await browser.close();
+    process.exitCode = fails ? 1 : 0;
 })().catch(e => { console.error(e); process.exit(1); });

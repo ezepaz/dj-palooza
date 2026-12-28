@@ -13,6 +13,8 @@
 | 2026-12-26 | Piloto automático, DDJ-WeGO3, bajo en vivo (stems + tablaturas + hoja para imprimir), todo sin internet; se sacaron 25 scripts viejos. | `5736fd6` |
 | 2026-12-27 | El piloto aprende las mezclas que el usuario hace a mano y las repite (ESTILO «Como vos»). | `606a638` |
 | 2026-12-28 | Pedido: trabajar de noche para que dj-palooza deje a rekordbox «viejo», **conservando la UX que cualquier DJ conoce** y sin tocar el piloto, la hoja de bajo, la mezcla en compases marcados ni el aprendizaje. Y **capturar ya los datos de rekordbox**: la licencia se termina en días. | este trabajo |
+| 2026-12-28 | **Incidente:** una prueba de Python nueva (`test_analysis.py`) importó `library` sin base temporal y, como `library` lee `DJ_PALOOZA_DB` una sola vez, las pruebas de rekordbox vaciaron la `library.db` real (00:57). Se recuperó todo: 86 temas leídos de las páginas libres del archivo (SQLite no pisa lo borrado enseguida) y 2 temas, la playlist y el bajo de 1 tema desde la copia de prueba de las 22:54; verificado columna por columna. Lo dañado y lo restaurado quedaron en `respaldo/`. Desde entonces `tests/base_temporal.py` es obligatorio y corta si la base no es temporal. | este trabajo |
+| 2026-12-28 | rekordbox cuenta el arranque del AAC en los M4A (1024 muestras, 21,3 ms) y la app no: la grilla y los cues importados se corren al importar, vuelven a como los cuenta rekordbox al exportar, y lo ya importado se pasa una vez al arrancar el servidor. La grilla propia se adelanta al ataque (23 ms). | este trabajo |
 
 Lo que el usuario cuida y no se cambia: el piloto mezcla solo en los compases de salida/entrada
 marcados (setlist), con frases de 4 compases, y repite sus mezclas aprendidas; la hoja de bajo para
@@ -41,6 +43,22 @@ imprimir; tocar con el WeGO3 sin internet.
   `dateAdded`, `rbPlayCount`; nunca pisan lo que puso el usuario. `user.rekordbox` guarda lo importado
   (para revertir) más `tempos` (BPM variable), `memory` (memory cues y loops) y `meta`.
 - Exportar XML devuelve todo eso (varios `TEMPO` si la grilla no se tocó desde la importación).
+- La base real se completa (tabla `rekordbox`, metadatos, `tempos`) cuando el usuario reinicie su
+  `server.py` con este código: su servidor del puerto 8000 seguía con el código anterior.
+- **Línea de tiempo de los M4A** (`rekordbox_xml.timeline_shift`): el codificador AAC deja al principio
+  muestras de arranque que el archivo marca para saltear (1024 a 48 kHz en los bajados de YouTube; PyAV
+  lo muestra como primer paquete en `pts = -1024`). La app (PyAV, Chrome y los stems) las saltea y
+  rekordbox no, así que en los M4A sus posiciones caen 21,3 ms tarde. Medido en 25 temas que arrancan
+  con un golpe: primer beat de rekordbox − primer ataque del archivo = 20 ms de mediana en M4A, ±2 ms
+  en AIFF y FLAC. Lo importado se guarda ya corrido (`user.rekordbox.shift`), sin dar la vuelta al
+  compás (la grilla puede quedar apenas negativa: los compases se numeran como en rekordbox); el
+  export suma el corrimiento. Lo importado antes se pasa una sola vez al arrancar (`fix_timeline`, y
+  también antes de cada importación), solo si sigue igual a como vino (grilla igual a la importada,
+  cues en la posición del XML). En la copia de la base real: 51 grillas y 53 cues. `tempos` y `memory`
+  quedan como vinieron (solo se usan para exportar). Pruebas: `tests/test_timeline.py`.
+- **MP3:** rekordbox se corre 25 o 50 ms en los MP3 con encabezado LAME (según el archivo) y coincide
+  en los que no lo tienen: no es fijo y no se corrige. En la biblioteca hay uno (*Giv Me Luv*): si suena
+  corrido, se arregla con el editor de grilla.
 - **No está en el XML** (se pierde al desinstalar si no hay respaldo): My Tags, historial, análisis de
   frases, formas de onda de rekordbox. Se le pidió al usuario el respaldo oficial
   (rekordbox → Archivo → Biblioteca → Copia de seguridad de la biblioteca).
@@ -65,8 +83,8 @@ rekordbox), stems de bajo y tablaturas (no existe en rekordbox).
 | Preescucha en la biblioteca (sin cargar en un deck) | sí | **hecho** (28/12): por auriculares; con salida estéreo solo con los decks parados |
 | Historial y cantidad de reproducciones | sí | **hecho** (28/12): tabla `history`, 30 s en el master = 1 vez |
 | Estrellas y color por tema | sí | **hecho** (28/12) |
-| Más efectos (delay, flanger, phaser, crush, roll) con dry/wet y tiempo en beats | medio | si da el tiempo |
-| Slip | medio | si da el tiempo |
+| Más efectos (delay, flanger, phaser, crush, roll) con dry/wet y tiempo en beats | medio | **hecho** (28/12): FX A/B con FLANGER, PHASER, TRANS, ROLL, PING-PONG, CRUSH (`tests/e2e/fx.js`) |
+| Slip | medio | **hecho** para loops (28/12, botón SLIP; `tests/e2e/deck.js`) y el ROLL; falta para hot cues |
 | BPM variable (grilla con varios tempos) | bajo para electrónica | datos guardados; motor pendiente |
 | Listas inteligentes, columnas configurables, colores de forma de onda | bajo | pendiente |
 | Vinyl/reverse/censor, booth, sampler | bajo (sampler de fábrica prohibido) | no |
@@ -75,9 +93,13 @@ rekordbox), stems de bajo y tablaturas (no existe en rekordbox).
 
 Pipeline (`library.py`): decodifica mono a 22050 Hz con PyAV → `detect_grid`: tempo inicial con
 `librosa.beat.beat_track` sobre una envolvente de ataques propia, búsqueda fina de BPM constante y fase
-(prefiere BPM entero si explica igual), fase al milisegundo; `fix_offbeat` con golpes de bombo;
-`detect_downbeat` con la energía grave por compás; `detect_key` con cromas y perfiles de
-Krumhansl-Schmuckler; `detect_energy` (relativa por quintiles de la biblioteca); `suggest_entry_exit`.
+(prefiere BPM entero si explica igual), fase al milisegundo; **grilla v2** (`GRID_METHOD = 2`, desde
+el 28/12): `offbeat_from_kick_env` decide el medio beat con la envolvente del bombo,
+`downbeat_evidence` + `downbeat_from_evidence` eligen el 1 con varias pistas (subida de graves, cambio
+de energía, cambios de acorde, entradas fuertes, dónde arranca la música) y la grilla se adelanta
+`GRID_LAG` (23 ms) para quedar en el ataque del golpe, como rekordbox; `key_from_chroma` con
+perfiles de Krumhansl-Schmuckler; `detect_energy` (relativa por quintiles de la biblioteca);
+`suggest_entry_exit`.
 Bajo (`bass.py`): separación, `pyin` para la altura, notas en semicorcheas, acordes por compás,
 secciones y riffs.
 
@@ -96,8 +118,30 @@ quedan guardados), mejores perfiles de tonalidad para electrónica, downbeat má
 | Tonalidad | igual 48 %, relativa 3 %, vecina 11 %, **otra 38 %** |
 
 Hoy no afecta al tocar porque los 88 temas usan la grilla y la tonalidad importadas de rekordbox
-(columna `user`). Pero sin rekordbox, los temas nuevos dependen del análisis propio: hay que arreglar
-el medio beat (`fix_offbeat`), el downbeat y la tonalidad.
+(columna `user`). Pero sin rekordbox, los temas nuevos dependen del análisis propio.
+
+**Grilla v2 (28/12, misma medición para las dos versiones; la referencia de rekordbox ya corregida en
+los M4A, ver «Línea de tiempo»).** Se ajustó con la biblioteca y se validó con otra carpeta del XML
+(`Pen-Juampi`) que no se usó para ajustar. «Fase» es la distancia a la grilla de rekordbox en los
+temas con el medio beat bien:
+
+| Grupo | Temas (BPM igual) | Medio beat corrido v1 → v2 | Fase mediana v1 → v2 | Fase ≤ 10 ms | El 1 bien |
+|---|---|---|---|---|---|
+| Biblioteca | 88 (86) | 9 → 6 | 23,3 → **2,5 ms** | 1 → 76 de 80 | 64/77 → **77/80** |
+| Otra carpeta (validación) | 133 (92) | 16 → 6 | 23,5 → **3,0 ms** | 6 → 74 de 86 | 70/76 → **81/86** |
+
+- La fase: rekordbox pone el primer beat justo donde empieza el primer golpe del archivo (AIFF y FLAC,
+  ±2 ms, 50 temas que arrancan con un golpe) y la nuestra caía 23 ms después en todos los formatos
+  (la envolvente de ataques sube después del golpe). Ahora se adelanta `GRID_LAG`; un bombo sintético
+  de ataque instantáneo da 14 ms, por eso `tests/test_analysis.py` tolera 15 ms.
+- Mirar la energía 15 ms después del beat (`DOWNBEAT_LAG`) acertó un poco menos que 0 en los dos
+  grupos: quedó en 0. Pesos iguales para las pistas, un poco peor: quedan los ajustados.
+- No se subió `ANALYSIS_VERSION`: los temas ya analizados usan la grilla de rekordbox y re-analizar
+  todo los deja «sin analizar» (sin forma de onda) unos 15 minutos. Los temas nuevos salen con v2 y
+  llevan `"gridMethod": 2` en el análisis.
+- **Tonalidad:** se probaron perfiles aprendidos de los mismos temas. Entrenados con 88 y probados en
+  150 de otra carpeta: 40,9 % contra 43,0 % de Krumhansl-Schmuckler; dejando uno afuera con los 237:
+  45,1 % contra 44,7 %. No mejora fuera de donde se entrena: queda Krumhansl.
 
 ## Plan de esta noche y estado
 
@@ -111,5 +155,17 @@ el medio beat (`fix_offbeat`), el downbeat y la tonalidad.
       (`tests/e2e/deck.js`). Arreglado de paso: recargar la biblioteca (pasa cada 10 s mientras se
       analizan temas) cortaba el loop/EXTENDER y movía el punto de CUE de los decks (`refreshDeck`).
 - [x] Biblioteca: preescucha, historial y reproducciones, estrellas y color.
-- [ ] Efectos nuevos y slip (si da el tiempo).
-- [ ] Medición del análisis contra rekordbox (informe con números).
+- [x] Efectos de beat por deck (`BeatFx` en `audio-engine.js`, el ROLL en `loop-worklet.js` como
+      `dj-roll`; controles en la barra de los decks; el aprendizaje de mezclas los graba y repite).
+      Ojo: en Chrome una realimentación con `DelayNode` suma 128 muestras por vuelta; por eso el ROLL
+      es un AudioWorklet (repite el pedazo exacto) y no un delay realimentado.
+- [x] Medición del análisis contra rekordbox (arriba, con números) y grilla v2 al ataque
+      (`tests/test_analysis.py`). Tonalidad: se queda Krumhansl.
+- [x] M4A en la línea de tiempo de la app (importar, exportar, lo ya importado) y editor de grilla sin
+      saltos de compás (`tests/test_timeline.py`, `tests/e2e/deck.js`).
+- [x] Pruebas de Python siempre con base temporal (`tests/base_temporal.py`), después del incidente.
+- [x] `tests/e2e/looptest.js` con controles (antes solo mostraba números). El de MODO BAJO compara
+      contra lo que suena en SOLO BAJO, sobre el mismo compás en loop: el bombo comparte los graves y
+      la baja depende del tema (en el del setlist, unos 3 dB).
+- [ ] Pendiente: slip para hot cues, loops de menos de 1 beat, BPM variable en el motor, MP3 con
+      encabezado LAME (ver «Datos de rekordbox»).

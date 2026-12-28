@@ -129,3 +129,64 @@ class DjLooper extends AudioWorkletProcessor {
 }
 
 registerProcessor('dj-looper', DjLooper);
+
+// =============================================================================
+// ROLL de los efectos de beat (va dentro del efecto del deck, después del filtro).
+// Graba siempre lo último que sonó (~4,5 s) y, cuando se pide, repite con precisión
+// de muestra el pedazo [from, from + len) desde el cuadro `at`. Solo entrega el
+// pedazo (el directo lo maneja el motor con sus ganancias): en silencio si no hay ROLL.
+// =============================================================================
+const ROLL_XF = 192;    // fundido en cada vuelta (~4 ms)
+
+class DjRoll extends AudioWorkletProcessor {
+    constructor(options) {
+        super();
+        const o = (options && options.processorOptions) || {};
+        this.R = Math.floor((o.seconds || 4.5) * sampleRate);
+        this.ring = [new Float32Array(this.R), new Float32Array(this.R)];
+        this.loop = null;          // { from, len, at, end }
+        this.freezeAt = Infinity;  // a partir de este cuadro no se graba (mientras dura el ROLL)
+        this.port.onmessage = e => {
+            const m = e.data || {};
+            if (m.type === 'roll') {
+                this.loop = { from: m.from, len: Math.max(256, m.len), at: m.at, end: Infinity };
+                this.freezeAt = m.at + ROLL_XF;    // la continuación justo después del borde también queda
+            } else if (m.type === 'stop' && this.loop) {
+                if (m.at <= this.loop.at) { this.loop = null; this.freezeAt = Infinity; }
+                else this.loop.end = Math.max(currentFrame, m.at);
+            }
+        };
+    }
+
+    process(inputs, outputs) {
+        const out = outputs[0];
+        if (!out || !out.length) return true;
+        const inp = inputs[0] || [];
+        const i0 = inp.length ? inp[0] : null, i1 = inp.length > 1 ? inp[1] : i0;
+        const o0 = out[0], o1 = out.length > 1 ? out[1] : null;
+        const R = this.R, ring = this.ring, frames = o0.length, f0 = currentFrame;
+        for (let i = 0; i < frames; i++) {
+            const f = f0 + i, ri = f % R;
+            if (f < this.freezeAt) { ring[0][ri] = i0 ? i0[i] : 0; ring[1][ri] = i1 ? i1[i] : 0; }
+            const L = this.loop;
+            let a = 0, b = 0;
+            if (L && f >= L.end) { this.loop = null; this.freezeAt = Infinity; }
+            else if (L && f >= L.at) {
+                const k = (f - L.at) % L.len;
+                const si = ((L.from + k) % R + R) % R;
+                if (k < ROLL_XF && f - L.at >= L.len) {
+                    // Vuelta: fundido entre lo que seguía (grabado justo después del borde) y el inicio
+                    const x = (k / ROLL_XF) * Math.PI / 2, gN = Math.sin(x), gO = Math.cos(x);
+                    const ci = (L.at + k) % R;
+                    a = ring[0][si] * gN + ring[0][ci] * gO;
+                    b = ring[1][si] * gN + ring[1][ci] * gO;
+                } else { a = ring[0][si]; b = ring[1][si]; }
+            }
+            o0[i] = a;
+            if (o1) o1[i] = b;
+        }
+        return true;
+    }
+}
+
+registerProcessor('dj-roll', DjRoll);

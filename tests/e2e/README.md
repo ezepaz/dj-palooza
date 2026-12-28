@@ -23,7 +23,8 @@ Cada prueba guarda su perfil de Chrome en `profile-*` (no va a git).
 | `pilot.js` | Piloto: mezcla por frase (entrada, fase, graves), EXTENDER sin cortes, SALTAR, MEZCLAR YA, control manual, ECO. |
 | `learn.js` | Mezcla a mano por MIDI → se aprende → el piloto la repite igual; tomar el control, PROBAR, olvidar. `node learn.js 4 solo-aprender` hace solo la primera parte. |
 | `diag.js` | Fase en dos mezclas seguidas (con el tempo volviendo a su lugar). |
-| `looptest.js` | Looper sin cortes, stems y modo bajo. |
-| `deck.js` | Decks como en cabina: CUE mantenido (mouse, tecla Z, WeGO3), CUE + PLAY, RELOOP, salto de 1 beat, medidor de fase, editor de grilla (se guarda y se deshace), recargar la biblioteca sin perder loop ni CUE. |
+| `looptest.js` | Looper sin cortes: sin huecos, cada vuelta igual a la anterior, también justo después de un salto. MODO BAJO saca lo que suena en SOLO BAJO (medido sobre el mismo compás en loop), SOLO BAJO saca lo demás, el eco sigue al pausar. |
+| `deck.js` | Decks como en cabina: CUE mantenido (mouse, tecla Z, WeGO3), CUE + PLAY, RELOOP, SLIP, salto de 1 beat, medidor de fase, editor de grilla (se guarda y se deshace; corrida antes del arranque no salta un compás), recargar la biblioteca sin perder loop ni CUE. |
+| `fx.js` | Efectos de beat: apagados no tocan el sonido (muestra por muestra), FLANGER, PHASER, CRUSH, TRANS a tempo y en la grilla, ROLL que repite el pedazo exacto y deja el tema donde iba, cola del PING-PONG, ON tocado/mantenido, división y cantidad. |
 | `library.js` | Biblioteca: lo guardado de rekordbox, género y estrellas, color, búsqueda, agregar y sacar una carpeta de rekordbox, exportar XML. Va última porque suma temas a la copia de prueba (y después los saca). |
 | `e2e.js`, `e2e2.js`, `early.js`, `diag-eco.js` | Diagnóstico y casos viejos (`correr.js --todas`). |

@@ -1,5 +1,5 @@
 // Decks como en cabina: CUE que se mantiene apretado (mouse, teclado y WeGO3), CUE + PLAY,
-// RELOOP, salto de 1 beat, medidor de fase, editor de grilla (y que se guarde), y que recargar la
+// RELOOP, SLIP, salto de 1 beat, medidor de fase, editor de grilla (y que se guarde), y que recargar la
 // biblioteca no borre el loop ni el punto de CUE.
 const puppeteer = require('puppeteer-core');
 const path = require('path');
@@ -120,6 +120,29 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     await ev(() => djDecks.loopExit('A'));
     await ev(() => { if (djDecks.isPlaying('A')) djDecks.togglePlay('A'); });
 
+    // ---------------- SLIP: al salir del loop el tema sigue donde tendría que estar
+    await ev(() => { djDecks.setSlip(false); djDecks.seek('A', djDecks.barTimeFor(djDecks.D.A.track, 9, 'A')); if (!djDecks.isPlaying('A')) djDecks.togglePlay('A'); });
+    await sleep(900);
+    await ev(() => document.getElementById('dk-slip').click());
+    const s0 = await ev(() => { const r = { pos: djDecks.pos('A'), t: performance.now(), rate: djEngine.deck('A').getRate(), slip: djDecks.slip() }; document.querySelector('.dk-loop[data-midi-id="A.loop.1"]').click(); return r; });
+    await sleep(4500);
+    const inLoop = await ev(() => ({ loop: !!djDecks.D.A.loop, pos: djDecks.pos('A'), slipPos: djDecks.slipPos('A') }));
+    await ev(() => djDecks.D.A.ui.exit.click());
+    await sleep(500);
+    const s2 = await ev(() => ({ pos: djDecks.pos('A'), t: performance.now(), loop: !!djDecks.D.A.loop }));
+    const want = s0.pos + (s2.t - s0.t) / 1000 * s0.rate;
+    check('SLIP prendido: con el loop puesto el tema sigue corriendo por abajo', s0.slip && inLoop.loop && inLoop.slipPos > inLoop.pos + 1, inLoop);
+    check('...y al salir vuelve justo donde tendría que estar', !s2.loop && Math.abs(s2.pos - want) < 0.1, { pos: +s2.pos.toFixed(3), want: +want.toFixed(3) });
+    await ev(() => document.getElementById('dk-slip').click());
+    await ev(() => document.querySelector('.dk-loop[data-midi-id="A.loop.1"]').click());
+    const l0 = await ev(() => ({ start: djDecks.D.A.loop.start, end: djDecks.D.A.loop.end }));
+    await sleep(3000);
+    await ev(() => djDecks.D.A.ui.exit.click());
+    await sleep(400);
+    const l1 = await ev(() => ({ pos: djDecks.pos('A'), loop: !!djDecks.D.A.loop, slip: djDecks.slip() }));
+    check('SLIP apagado: al salir sigue desde el loop, como siempre', !l1.slip && !l1.loop && l1.pos > l0.start && l1.pos < l0.end + 1, { ...l0, pos: l1.pos });
+    await ev(() => { if (djDecks.isPlaying('A')) djDecks.togglePlay('A'); });
+
     // ---------------- salto de 1 beat
     await ev(() => { const s = document.getElementById('dk-jump-bars'); s.value = '0.25'; s.dispatchEvent(new Event('change')); });
     const j0 = await ev(() => { djDecks.seek('A', djDecks.D.A.cuePoint); return djDecks.pos('A'); });
@@ -155,13 +178,13 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     const g0 = await ev(() => { const g = djDecks.deckGrid('A'); return { bpm: g.bpm, off: g.offset, beat: g.beat, libId: djDecks.D.A.libId }; });
     const act = g => ev(g => document.querySelector(`.dk-grid-tools[data-deck="A"] [data-g="${g}"]`).click(), g);
     const grid = () => ev(() => { const g = djDecks.deckGrid('A'); return { bpm: g.bpm, off: g.offset }; });
-    const wrapBar = (x, bpm) => { const bar = 240 / bpm; return ((x % bar) + bar) % bar; };
+    // Sin dar la vuelta al compás: el compás 1 (y los compases marcados) quedan donde estaban
     await act('later');
     let g = await grid();
-    check('› corre la grilla 5 ms', Math.abs(g.off - wrapBar(g0.off + 0.005, g0.bpm)) < 0.0002, { g0, g });
+    check('› corre la grilla 5 ms', Math.abs(g.off - (g0.off + 0.005)) < 0.0002, { g0, g });
     await act('half');
     g = await grid();
-    check('½ BEAT corre la grilla medio beat', Math.abs(g.off - wrapBar(g0.off + 0.005 + g0.beat / 2, g0.bpm)) < 0.0003, g);
+    check('½ BEAT corre la grilla medio beat', Math.abs(g.off - (g0.off + 0.005 + g0.beat / 2)) < 0.0003, g);
     await act('mul2');
     g = await grid();
     check('×2 dobla el BPM', Math.abs(g.bpm - g0.bpm * 2) < 0.002, g);
@@ -180,6 +203,14 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     await act('undo');
     g = await grid();
     check('DESHACER vuelve a la grilla de antes', Math.abs(g.bpm - g0.bpm) < 0.002 && Math.abs(g.off - g0.off) < 0.0002, { g0, g });
+    // Correrla hasta antes del arranque del audio: queda negativa, sin saltar al compás siguiente
+    const presses = Math.max(1, Math.ceil((g0.off + 0.0001) / 0.005) + 1);
+    for (let i = 0; i < presses; i++) await act('earlier');
+    g = await grid();
+    check('‹ hasta antes del arranque: el compás 1 no salta', g.off < 0 && Math.abs(g.off - (g0.off - presses * 0.005)) < 0.0003, { g0, g, presses });
+    await act('undo');
+    g = await grid();
+    check('...y DESHACER la vuelve', Math.abs(g.off - g0.off) < 0.0002, { g0, g });
     await sleep(1100);
     const restored = await ev(async id => (await (await fetch(`api/track/${id}`)).json()), g0.libId);
     check('...y queda guardada como estaba', Math.abs(restored.gridOffset - g0.off) < 0.0002 && Math.abs(restored.bpm - g0.bpm) < 0.002, { bpm: restored.bpm, off: restored.gridOffset });

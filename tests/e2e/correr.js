@@ -6,7 +6,7 @@
 const { spawnSync } = require('child_process');
 const path = require('path');
 
-const BASICAS = ['smoke', 'ui', 'midi', 'pilot', 'learn', 'diag', 'looptest', 'deck', 'library'];
+const BASICAS = ['smoke', 'ui', 'midi', 'pilot', 'learn', 'diag', 'looptest', 'deck', 'fx', 'library'];
 const EXTRA = ['e2e', 'e2e2', 'early', 'diag-eco'];
 const args = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const suites = args.length ? args : process.argv.includes('--todas') ? BASICAS.concat(EXTRA) : BASICAS;

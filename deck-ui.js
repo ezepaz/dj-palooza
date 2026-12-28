@@ -29,6 +29,8 @@
 
     let zoomIdx = Number(localStorage.getItem('dj_palooza_zoom') || 2);
     let quantize = localStorage.getItem('dj_palooza_quantize') !== '0';
+    // SLIP: con un loop tuyo puesto el tema sigue corriendo "por abajo"; al salir vuelve ahí
+    let slip = localStorage.getItem('dj_palooza_slip') === '1';
     let jumpBars = Number(localStorage.getItem('dj_palooza_jump') || 4);
 
     const analysisCache = new Map(); // libId -> { info, wf, wfRate }
@@ -36,7 +38,7 @@
     function makeDeck(id) {
         return {
             id, el: null, track: null, libId: null, info: null, wf: null, wfRate: 100,
-            cues: [], cuePoint: 0, loop: null, loopIn: null, sync: false, nudge: 0, glide: null,
+            cues: [], cuePoint: 0, loop: null, loopIn: null, sync: false, nudge: 0, glide: null, slipPos: null,
             overview: null, loadToken: 0, errEma: 0, ui: {},
             // looper
             // contPos: posición del tema desde la que el deck sonó de corrido (null = desde ahora)
@@ -532,6 +534,52 @@
         updateButtons();
     }
 
+    // ---- SLIP (solo para los loops que hacés vos: botones y controlador; el piloto no lo usa)
+    // Arranca la posición "de abajo" si un loop tuyo empezó recién
+    function slipStart(id, p0) {
+        const d = D[id];
+        if (slip && d.loop && d.slipPos === null) d.slipPos = p0;
+    }
+    // Sale del loop y salta a donde estaría el tema si hubiera seguido sonando
+    function slipExit(id) {
+        const d = D[id];
+        const target = d.slipPos;
+        d.slipPos = null;
+        if (d.wl) stopWorklet(d, false);
+        d.loop = null;
+        seek(id, target, { compensate: true });
+        updateButtons();
+    }
+    function slipTick(id, dt) {
+        const d = D[id];
+        if (d.slipPos === null) return;
+        if (!d.loop) { d.slipPos = null; return; }
+        if (isPlaying(id) && !d.cueHold) d.slipPos += (dt / 1000) * (baseRate(id) || 1);
+    }
+    // Botón de loop de N compases (pantalla y controlador): prende, o apaga si es el mismo
+    function loopButton(id, bars) {
+        const d = D[id];
+        if (!hasTrack(id)) return;
+        if (d.loop && d.loop.bars === bars && !d.loop.phrase && d.slipPos !== null) { slipExit(id); return; }
+        const p0 = pos(id);
+        loopBars(id, bars);
+        slipStart(id, p0);
+    }
+    // EXIT / RELOOP (pantalla y controlador)
+    function exitButton(id) {
+        const d = D[id];
+        if (d.loop) { if (d.slipPos !== null) slipExit(id); else loopExit(id); return; }
+        const p0 = pos(id);
+        reloop(id);
+        slipStart(id, p0);
+    }
+    function setSlip(on) {
+        slip = !!on;
+        localStorage.setItem('dj_palooza_slip', slip ? '1' : '0');
+        if (!slip) ['A', 'B'].forEach(id => { D[id].slipPos = null; });
+        updateButtons();
+    }
+
     function loopResize(id, factor) {
         const d = D[id];
         if (!d.loop) return;
@@ -541,7 +589,7 @@
 
     function resetLoop(d) {
         if (d.wl && engine.ready) engine.deck(d.id).loopCmd({ type: 'reset' });
-        d.wl = null; d.loop = null; d.loopIn = null; d.map = null; d.lastLoop = null; d.cueHold = null;
+        d.wl = null; d.loop = null; d.loopIn = null; d.map = null; d.lastLoop = null; d.cueHold = null; d.slipPos = null;
         d.contPos = null; d.contFrame = 0;
     }
 
@@ -720,6 +768,148 @@
     }
 
     // -------------------------------------------------------------------------
+    // Efectos de beat por deck (el sonido lo hace el motor: BeatFx en audio-engine.js)
+    // -------------------------------------------------------------------------
+    const FX_LIST = [
+        { type: 'flanger', name: 'FLANGER', beats: [1, 2, 4, 8, 16, 32], def: 16, tip: 'Barrido metálico a tempo: una vuelta cada N beats' },
+        { type: 'phaser', name: 'PHASER', beats: [1, 2, 4, 8, 16, 32], def: 8, tip: 'Barrido de fase a tempo: una vuelta cada N beats' },
+        { type: 'trans', name: 'TRANS', beats: [0.125, 0.25, 0.5, 1, 2], def: 0.5, tip: 'Corta el sonido a tempo: un corte cada N beats' },
+        { type: 'roll', name: 'ROLL', beats: [0.0625, 0.125, 0.25, 0.5, 1, 2, 4], def: 0.5, tip: 'Repite el pedazo de N beats que está sonando. El tema sigue corriendo abajo: al soltar vuelve donde iba' },
+        { type: 'pingpong', name: 'PING-PONG', beats: [0.25, 0.5, 0.75, 1, 2], def: 0.75, tip: 'Eco a tempo que va de un lado al otro. Al apagarlo, la cola se apaga sola' },
+        { type: 'crush', name: 'CRUSH', beats: null, def: 1, tip: 'Ensucia el sonido (menos bits): más perilla, más sucio' }
+    ];
+    const fxDef = type => FX_LIST.find(f => f.type === type) || FX_LIST[0];
+    const FX_KEY = 'dj_palooza_fx';
+    const fxSel = (() => {
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(FX_KEY) || 'null'); } catch (e) { }
+        const mk = () => ({ type: 'flanger', depth: 0.7, beats: Object.fromEntries(FX_LIST.map(f => [f.type, f.def])) });
+        const out = { A: mk(), B: mk() };
+        ['A', 'B'].forEach(id => {
+            const v = saved && saved[id];
+            if (!v) return;
+            if (FX_LIST.some(f => f.type === v.type)) out[id].type = v.type;
+            if (v.depth >= 0 && v.depth <= 1) out[id].depth = v.depth;
+            if (v.beats) FX_LIST.forEach(f => { if (f.beats && f.beats.includes(v.beats[f.type])) out[id].beats[f.type] = v.beats[f.type]; });
+        });
+        return out;
+    })();
+    const fxPushed = { A: false, B: false };
+    const saveFx = () => localStorage.setItem(FX_KEY, JSON.stringify(fxSel));
+    const fxBeatsLabel = b => (b === 0.75 ? '3/4' : b < 1 ? '1/' + Math.round(1 / b) : String(b));
+    // Grilla del deck para el motor: dónde cayó el último 1 (tiempo del contexto) y el beat con el pitch
+    function fxGrid(id) {
+        const g = deckGrid(id), r = baseRate(id) || 1;
+        const beatSec = g.beat / r;
+        const bp = beatPos(id);
+        return { barT0: engine.ctx.currentTime - (bp - Math.floor(bp / 4) * 4) * beatSec, beatSec };
+    }
+    function fxOn(id) {
+        const ed = engine.ready && engine.deck(id);
+        return !!(ed && ed.state.fx && ed.state.fx.on);
+    }
+    // Estado del efecto del deck: { type, beats, depth, on }
+    function fxState(id) {
+        const sel = fxSel[id];
+        return { type: sel.type, beats: sel.beats[sel.type], depth: sel.depth, on: fxOn(id) };
+    }
+    // Cambia el efecto del deck: { type, on, beats, depth } (lo que no se pasa queda como está)
+    function setFx(id, opts = {}) {
+        const sel = fxSel[id];
+        if (opts.type && FX_LIST.some(f => f.type === opts.type)) sel.type = opts.type;
+        const list = fxDef(sel.type).beats;
+        if (opts.beats > 0 && list && list.includes(opts.beats)) sel.beats[sel.type] = opts.beats;
+        if (opts.depth !== undefined && isFinite(opts.depth)) sel.depth = clamp(+opts.depth, 0, 1);
+        saveFx();
+        const ed = engine.ready && engine.deck(id);
+        if (ed) {
+            ed.setFx({ type: sel.type, beats: sel.beats[sel.type], depth: sel.depth, on: opts.on }, fxGrid(id));
+            fxPushed[id] = true;
+        }
+        updateFxUi(id);
+        return fxState(id);
+    }
+    function fxStep(id, dir) {
+        const st = fxState(id), list = fxDef(st.type).beats;
+        if (!list) return;
+        const i = clamp(list.indexOf(st.beats) + dir, 0, list.length - 1);
+        setFx(id, { beats: list[i] });
+    }
+    function fxNextType(id) {
+        const i = FX_LIST.findIndex(f => f.type === fxSel[id].type);
+        setFx(id, { type: FX_LIST[(i + 1) % FX_LIST.length].type });
+    }
+    // Cada tanto: la elección guardada llega al motor, y con el efecto puesto sigue al tempo
+    function fxTick() {
+        if (!engine.ready) return;
+        ['A', 'B'].forEach(id => {
+            const ed = engine.deck(id);
+            if (!ed) return;
+            if (!fxPushed[id]) { setFx(id, {}); return; }
+            ed.fxGrid(fxGrid(id));
+        });
+    }
+    function fxUnitHtml(id) {
+        const opts = FX_LIST.map(f => `<option value="${f.type}">${f.name}</option>`).join('');
+        return `<div class="dk-fxu" data-deck="${id}">
+                    <span class="dk-fxu-tag">FX ${id}</span>
+                    <select class="dk-fxu-type" title="Efecto del deck ${id}" data-midi-id="${id}.fx.beat.type">${opts}</select>
+                    <button type="button" class="mx-btn dk-fxu-dn" title="División más corta" data-midi-id="${id}.fx.beat.dn">‹</button>
+                    <span class="dk-fxu-beats" title="División en beats">1</span>
+                    <button type="button" class="mx-btn dk-fxu-up" title="División más larga" data-midi-id="${id}.fx.beat.up">›</button>
+                    <input type="range" class="dk-fxu-depth" min="0" max="100" step="1" title="Cantidad de efecto (0 = nada)" data-midi-id="${id}.fx.beat.depth">
+                    <button type="button" class="mx-btn dk-fxu-on" title="Prender/apagar. Mantenelo apretado: suena solo mientras lo tenés" data-midi-id="${id}.fx.beat.on">ON</button>
+                </div>`;
+    }
+    function bindFxUnit(box) {
+        const id = box.dataset.deck;
+        const typeSel = box.querySelector('.dk-fxu-type');
+        const depth = box.querySelector('.dk-fxu-depth');
+        const onBtn = box.querySelector('.dk-fxu-on');
+        typeSel.addEventListener('change', () => { setFx(id, { type: typeSel.value }); typeSel.blur(); });
+        box.querySelector('.dk-fxu-dn').addEventListener('click', () => fxStep(id, -1));
+        box.querySelector('.dk-fxu-up').addEventListener('click', () => fxStep(id, 1));
+        depth.addEventListener('input', () => setFx(id, { depth: depth.value / 100 }));
+        // Toque = queda prendido (o se apaga); mantenido = suena mientras lo tenés
+        let pressAt = 0, wasOn = false;
+        const down = () => { wasOn = fxOn(id); pressAt = performance.now(); setFx(id, { on: !wasOn }); };
+        const up = () => {
+            if (!pressAt) return;
+            const held = performance.now() - pressAt;
+            pressAt = 0;
+            if (!wasOn && held > 350) setFx(id, { on: false });
+        };
+        holdButton(onBtn, down, up);
+        const midi = window.djMidi;
+        if (midi) {
+            midi.register(`${id}.fx.beat.on`, { label: `Deck ${id} · Efecto ON`, type: 'button', press: down, release: up });
+            midi.register(`${id}.fx.beat.type`, { label: `Deck ${id} · Efecto siguiente`, type: 'button', press: () => fxNextType(id) });
+            midi.register(`${id}.fx.beat.dn`, { label: `Deck ${id} · Efecto: división más corta`, type: 'button', press: () => fxStep(id, -1) });
+            midi.register(`${id}.fx.beat.up`, { label: `Deck ${id} · Efecto: división más larga`, type: 'button', press: () => fxStep(id, 1) });
+            midi.register(`${id}.fx.beat.depth`, { label: `Deck ${id} · Efecto: cantidad`, type: 'abs', set: x => setFx(id, { depth: x }) });
+        }
+        updateFxUi(id);
+    }
+    function updateFxUi(id) {
+        const box = document.querySelector(`.dk-fxu[data-deck="${id}"]`);
+        if (!box) return;
+        const st = fxState(id), def = fxDef(st.type);
+        const typeSel = box.querySelector('.dk-fxu-type');
+        if (typeSel.value !== st.type && document.activeElement !== typeSel) typeSel.value = st.type;
+        typeSel.title = def.tip;
+        const lab = def.beats ? fxBeatsLabel(st.beats) : '—';
+        const be = box.querySelector('.dk-fxu-beats');
+        if (be.textContent !== lab) be.textContent = lab;
+        box.querySelector('.dk-fxu-dn').disabled = !def.beats || def.beats.indexOf(st.beats) <= 0;
+        box.querySelector('.dk-fxu-up').disabled = !def.beats || def.beats.indexOf(st.beats) >= def.beats.length - 1;
+        const depth = box.querySelector('.dk-fxu-depth');
+        const dv = String(Math.round(st.depth * 100));
+        if (depth.value !== dv && document.activeElement !== depth) depth.value = dv;
+        box.classList.toggle('on', st.on);
+        box.querySelector('.dk-fxu-on').classList.toggle('active', st.on);
+    }
+
+    // -------------------------------------------------------------------------
     // Dibujo
     // -------------------------------------------------------------------------
     function sizeCanvas(c) {
@@ -859,6 +1049,11 @@
         ctx.fillStyle = '#f59e0b';
         ctx.beginPath();
         ctx.moveTo(cx - 5 * dpr, 0); ctx.lineTo(cx + 5 * dpr, 0); ctx.lineTo(cx, 7 * dpr); ctx.fill();
+        // SLIP: dónde va el tema por abajo
+        if (d.slipPos !== null) {
+            ctx.fillStyle = 'rgba(250, 204, 21, 0.85)';
+            ctx.fillRect(xOf(d.slipPos) - dpr, 0, 2 * dpr, h);
+        }
         // Loop IN marcado
         if (d.loopIn !== null) {
             ctx.fillStyle = '#22c55e';
@@ -976,6 +1171,7 @@
                 <span class="dk-zoom-val" id="dk-zoom-val"></span>
                 <button type="button" class="mx-btn" id="dk-zoom-in" title="Acercar"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
                 <button type="button" class="mx-btn dk-q" id="dk-quantize" title="Quantize: cues, loops y saltos se ajustan al beat">Q</button>
+                <button type="button" class="mx-btn dk-slip" id="dk-slip" title="SLIP: con un loop tuyo puesto, el tema sigue corriendo por abajo; al salir del loop vuelve justo ahí (como si nunca hubieras loopeado)" data-midi-id="slip">SLIP</button>
                 <label class="dk-inline" title="Tamaño del salto de compases (botones ‹ ›)">SALTO
                     <select id="dk-jump-bars">
                         <option value="0.25">1 beat</option><option value="0.5">2 beats</option>
@@ -993,6 +1189,7 @@
                 <button type="button" class="mx-btn" id="btn-midi-clear" title="Borrar asignaciones MIDI aprendidas"><i class="fa-solid fa-eraser"></i></button>
                 <span class="dk-midi-status" id="midi-learn-status"></span>
                 <span class="dk-flash" id="dk-flash"></span>
+                <div class="dk-fxus">${fxUnitHtml('A')}${fxUnitHtml('B')}</div>
             </div>
             <div class="dk-wave-row dk-wave-a"><span class="dk-wave-tag">A</span><canvas class="dk-zoom" data-deck="A"></canvas>${gridToolsHtml('A')}</div>
             <div class="dk-phase-row"><canvas class="dk-phase" id="dk-phase" title="Fase entre los decks (centro = juntos)"></canvas></div>
@@ -1032,10 +1229,13 @@
             localStorage.setItem('dj_palooza_quantize', quantize ? '1' : '0');
             updateButtons();
         });
+        wrap.querySelector('#dk-slip').addEventListener('click', () => setSlip(!slip));
+        if (window.djMidi) window.djMidi.register('slip', { label: 'SLIP', type: 'button', press: () => setSlip(!slip) });
         const jump = wrap.querySelector('#dk-jump-bars');
         jump.value = String(jumpBars);
         jump.addEventListener('change', () => { jumpBars = parseFloat(jump.value) || 4; localStorage.setItem('dj_palooza_jump', jumpBars); });
 
+        wrap.querySelectorAll('.dk-fxu').forEach(bindFxUnit);
         wrap.querySelector('#btn-midi-learn').addEventListener('click', () => window.djMidi && window.djMidi.setLearning(!window.djMidi.isLearning()));
         wrap.querySelector('#btn-midi-clear').addEventListener('click', () => window.djMidi && window.djMidi.clearAll());
         setZoom(zoomIdx);
@@ -1165,8 +1365,12 @@
         const d = D[id];
         const bar = 240 / bpm;
         bpm = Math.round(bpm * 1000) / 1000;
-        offset = Math.round((((offset % bar) + bar) % bar) * 10000) / 10000;
-        if (offset > bar - 0.0005) offset = 0;
+        // El compás 1 se queda donde estaba: de las vueltas de compás posibles, la más cerca de la grilla
+        // anterior. Si la grilla diera la vuelta (por ejemplo al correrla antes del arranque), los
+        // compases de entrada y salida marcados pasarían a ser otros. Puede quedar un pelito negativa.
+        const prev = deckGrid(id).offset;
+        offset = offset - bar * Math.round((offset - prev) / bar);
+        offset = Math.round(offset * 10000) / 10000;
         d.info.bpm = bpm;
         d.info.gridOffset = offset;
         const lt = window.djLibrary && window.djLibrary.get(d.libId);
@@ -1255,7 +1459,7 @@
         LOOP_BARS.forEach(b => {
             const l = btn(String(b), 'dk-loop', `Loop de ${b} compás${b > 1 ? 'es' : ''}`, `${id}.loop.${b}`, `Deck ${id} · Loop ${b}`);
             l.dataset.bars = b;
-            l.addEventListener('click', () => loopBars(id, b));
+            l.addEventListener('click', () => loopButton(id, b));
             loops.appendChild(l);
         });
         const half = btn('½', 'dk-loop-op', 'Loop a la mitad', `${id}.loop.half`, `Deck ${id} · Loop ½`);
@@ -1263,7 +1467,7 @@
         const exit = btn('EXIT', 'dk-loop-op dk-loop-exit', 'Salir del loop · sin loop: RELOOP (vuelve a activar el último)', `${id}.loop.exit`, `Deck ${id} · Salir del loop / Reloop`);
         half.addEventListener('click', () => loopResize(id, 0.5));
         dbl.addEventListener('click', () => loopResize(id, 2));
-        exit.addEventListener('click', () => { if (D[id].loop) loopExit(id); else reloop(id); });
+        exit.addEventListener('click', () => exitButton(id));
         loops.append(half, dbl, exit);
 
         // IN / OUT manual y saltos de compases
@@ -1274,7 +1478,7 @@
         const jb = btn('‹', 'dk-jump', 'Saltar compases hacia atrás (tamaño en SALTO)', `${id}.jump.back`, `Deck ${id} · Salto atrás`);
         const jf = btn('›', 'dk-jump', 'Saltar compases hacia adelante (tamaño en SALTO)', `${id}.jump.fwd`, `Deck ${id} · Salto adelante`);
         lin.addEventListener('click', () => loopInPress(id));
-        lout.addEventListener('click', () => loopOutPress(id));
+        lout.addEventListener('click', () => { const p0 = pos(id); loopOutPress(id); slipStart(id, p0); });
         jb.addEventListener('click', () => beatJump(id, -jumpBars));
         jf.addEventListener('click', () => beatJump(id, jumpBars));
         lio.append(lin, lout, jb, jf);
@@ -1324,9 +1528,12 @@
             const ed = engine.ready && engine.deck(id);
             d.ui.echo.classList.toggle('active', !!(ed && ed.state.echo));
             d.ui.rev.classList.toggle('active', !!(ed && ed.state.reverb));
+            updateFxUi(id);
         });
         const q = document.getElementById('dk-quantize');
         if (q) q.classList.toggle('active', quantize);
+        const sl = document.getElementById('dk-slip');
+        if (sl) sl.classList.toggle('active', slip);
         const lp = document.getElementById('dk-looper');
         if (lp) {
             lp.classList.toggle('on', !!engine.looperReady);
@@ -1389,6 +1596,7 @@
             looperTick(d);
             followTick(id);
             playLogTick(id, dt);
+            slipTick(id, dt);
             playingSince[id] = isPlaying(id) ? (playingSince[id] || now) : 0;
         });
 
@@ -1400,7 +1608,7 @@
                 app().promoteDeck(idle);
             }
         }
-        if (now - lastBtnUpdate > 150) { updateButtons(); lastBtnUpdate = now; }
+        if (now - lastBtnUpdate > 150) { updateButtons(); fxTick(); lastBtnUpdate = now; }
     }
 
     function tick() {
@@ -1458,7 +1666,7 @@
         });
         // Si la ventana pierde el foco con el CUE apretado, se suelta
         window.addEventListener('blur', () => { cueUp('A'); cueUp('B'); });
-        engine.on('change', e => { if (e && (e.param === 'looper' || e.param === 'echo' || e.param === 'reverb')) updateButtons(); });
+        engine.on('change', e => { if (e && (e.param === 'looper' || e.param === 'echo' || e.param === 'reverb' || e.param === 'beatfx')) updateButtons(); });
         updateButtons();
         setInterval(logicTick, 16);
         requestAnimationFrame(tick);
@@ -1470,7 +1678,8 @@
         glideToNative, cancelGlide, flash, libIdFor, snapBeat, beatJump, phraseLoop, setLoop,
         loopExit, loopBars, loopResize, loopInPress, loopOutPress, loopActive: id => D[id].loop, seamless: id => !!D[id].wl,
         hotCue, cuePress, cueDown, cueUp, togglePlay, nudgeStart, nudgeEnd, toggleEcho, toggleReverb, echoOut, semitoneShift,
-        reloop, phaseInfo, setGridEdit, gridAction,
+        reloop, phaseInfo, setGridEdit, gridAction, setFx, fxState, fxList: () => FX_LIST.map(f => Object.assign({}, f)),
+        loopButton, exitButton, setSlip, slip: () => slip, slipPos: id => D[id].slipPos,
         jumpBars: () => jumpBars,
         refresh(id) { refreshDeck(id); },
         invalidate(libId) { analysisCache.delete(libId); ['A', 'B'].forEach(id => { if (D[id].libId === libId) loadAnalysis(D[id]); }); }

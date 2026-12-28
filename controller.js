@@ -296,7 +296,7 @@
             case 0x13: if (shift) { dk.beatJump(id, dk.jumpBars()); return `Salto adelante ${id}`; } dk.loopResize(id, 2); return `Loop ×2 ${id}`;
             case 0x14:
                 if (shift) { if (pilot) pilot.toggleExtender(); return 'EXTENDER'; }
-                if (dk.loopActive(id)) dk.loopExit(id); else dk.loopBars(id, 1);
+                if (dk.loopActive(id)) { if (dk.exitButton) dk.exitButton(id); else dk.loopExit(id); } else if (dk.loopButton) dk.loopButton(id, 1); else dk.loopBars(id, 1);
                 return `LOOP ${id}`;
             case 0x59: return `Modo de pads ${id}`;
         }

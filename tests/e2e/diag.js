@@ -4,6 +4,8 @@ const path = require('path');
 const { BASE, CHROME } = require('./env');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const START = parseInt(process.argv[2] || '1');
+let fails = 0;
+const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${name}${extra !== undefined ? ' — ' + JSON.stringify(extra) : ''}`); if (!ok) fails++; };
 
 (async () => {
     const browser = await puppeteer.launch({
@@ -64,7 +66,9 @@ const START = parseInt(process.argv[2] || '1');
             await sleep(1500);
         }
         await ev(() => djPilot.mixNow());
-        await waitFor(() => !djPilot.transition(), 30000);
+        const began = await waitFor(() => !!djPilot.transition(), 8000);
+        const ended = await waitFor(() => !djPilot.transition(), 30000);
+        check(`mezcla ${k + 1}: empieza y termina`, began && ended);
         const log = await ev(() => { const l = window.__log.filter(r => r.ph !== '-'); window.__log = []; return l; });
         // Resumen cada ~0.4 s
         const iStart = log.findIndex((r, i) => i > 0 && r.I && r.I.play && log[i - 1].I && !log[i - 1].I.play);
@@ -76,8 +80,14 @@ const START = parseInt(process.argv[2] || '1');
         const aud = log.filter(r => r.ph === 'mix' && r.gI >= 0.25).map(r => Math.abs(r.errMs)).sort((a, b) => a - b);
         const firstAud = log.find(r => r.ph === 'mix' && r.gI >= 0.25);
         if (aud.length) console.log('fase con el entrante audible (ganancia ≥ 0,25, desde', firstAud.toT0, 's): p50', aud[Math.floor(aud.length / 2)], 'p95', aud[Math.floor(aud.length * 0.95)], 'max', aud[aud.length - 1]);
+        const q = (a, f) => a[Math.min(a.length - 1, Math.floor(a.length * f))];
+        check(`mezcla ${k + 1}: en fase mientras se escucha el que entra (p50 < 5 ms, p95 < 20 ms)`,
+            aud.length > 5 && q(aud, 0.5) < 5 && q(aud, 0.95) < 20, aud.length ? { p50: q(aud, 0.5), p95: q(aud, 0.95), n: aud.length } : 'sin muestras');
         await sleep(3000);
     }
     console.log('errores:', errors);
+    check('sin errores en la página', errors.length === 0, errors.slice(0, 3));
+    console.log(fails ? `${fails} FALLAS` : 'TODO OK');
     await browser.close();
+    process.exitCode = fails ? 1 : 0;
 })().catch(e => { console.error('FALLO', e); process.exit(1); });
