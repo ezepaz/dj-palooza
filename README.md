@@ -34,7 +34,12 @@ Abrí `http://localhost:8000` en **Chrome o Edge**. El audio arranca con el prim
   (⌖ marca en la posición actual) y el flujo del show (*Retrasar* / *Adelantar* la explosión).
 - **Centro:** los dos decks con CUE/PLAY, BPM, compás, frase y salida, el crossfader, el piloto
   automático, el **HUD de bajo** y las notas teatrales del tema.
-- **CONSOLA** (`M`): decks completos con formas de onda, hot cues, loops y el mixer.
+- **CONSOLA** (`M`): la pantalla para mezclar. Arriba, los dos temas con CUE/PLAY y el crossfader,
+  el piloto, las formas de onda y los decks completos (hot cues, loops, mixer), parejos: A a la
+  izquierda y B a la derecha. **Abajo, la lista del setlist**, una fila por tema (título, artista,
+  BPM, tono, tiempo, capa, energía, entrada–salida), para elegir con la perilla BROWSE y cargar con
+  LOAD A/B. Con la biblioteca abierta, la biblioteca ocupa ese lugar. El HUD de bajo se ve con la
+  consola cerrada.
   **BIBLIOTECA** (`L`). **VJ** (`V`): visuales a pantalla completa para proyectar.
 
 ## Decks (en la consola)

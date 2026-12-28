@@ -172,5 +172,26 @@ temas con el medio beat bien:
       propósito daba vueltas «distintas» (0,89) con el looper perfecto; ahora graba con un AudioWorklet
       (1,00000 igual de trabada). `deck` pedía que un `seek` de 40 ms cayera a más de 20 ms; ahora se
       adelanta 70 ms y se pide que el medidor lo muestre claramente adelante.
+- [x] Consola abierta (28/12, pedido del usuario: «la lista abajo para elegir con el controlador, la
+      consola arriba simétrica, sin espacio vacío»): arriba la franja de temas A/B con CUE/PLAY y
+      crossfader, el piloto, las ondas y los decks (botones en dos columnas, pads y loops del lado de
+      adentro, espejado en B; perillas chicas con el nombre al costado); abajo el setlist en filas con
+      columnas (`.setlist-cols`), que recorre la perilla BROWSE. Todo en CSS (`body.mixer-open`, con
+      `display: contents` en `.app-workspace` y `order`): la vista del show no cambia. Con la consola
+      abierta la tablatura queda oculta (en 1080 al 125 % ya no entraba); se ve con la consola cerrada.
+      La pantalla del usuario es 1920x1080 al 125 % = 1536x704 px de CSS: ahí entran 6 temas, 15 en
+      1920x1080 al 100 %. `tests/e2e/ui.js` lo mide.
+- [x] Grillas corregidas a mano en la biblioteca del usuario (28/12, con su OK, por
+      `POST /api/track/<id>`; respaldo antes en `respaldo/library-antes-de-grillas-28-12.db`):
+      Rockka - Lost in Akrabah 0,25 / 121 (la de rekordbox), GMJ, Matter - Verticality 0,039 / 121
+      (rekordbox), Animals 0,192 / 128 (análisis nuevo; la de rekordbox está en el contratiempo). Las
+      hojas de bajo se rehicieron solas. Lección para `_rekordbox_grid_is_better`: en Rockka la grilla
+      vieja de la app, corrida casi medio beat, sacaba más `kick_alignment` (46 % contra 27 %) porque
+      los ataques graves incluyen platillos y bajo en el contratiempo; medido solo en la banda del bombo
+      (35–100 Hz) el bombo cae en la de rekordbox (a 12 ms) y la de la app queda a 231 ms. Antes de
+      decidir entre grillas, mirar la fase del bombo solo.
+- [ ] Pendiente del usuario: el cue A de Animals vino de la grilla de rekordbox y cae entre dos beats
+      (moverlo a mano); Creep y Touch Me tienen BPM variable (3 y 15 TEMPO) y ninguna grilla fija les
+      calza; Running Out no tiene cue A (ya era así antes del 28/12).
 - [ ] Pendiente: slip para hot cues, loops de menos de 1 beat, BPM variable en el motor, MP3 con
       encabezado LAME (ver «Datos de rekordbox»).

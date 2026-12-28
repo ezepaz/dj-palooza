@@ -55,7 +55,9 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     const g3 = await g();
     check('volver a normal', g3.mode === 'normal' && Math.abs(g3.no - g0.no) < 0.01 && Math.abs(g3.bass - g0.bass) < 0.01, g3);
 
-    // ---------------- HUD de bajo
+    // ---------------- HUD de bajo (vive en la vista del show: con la consola abierta queda oculto)
+    await ev(() => { document.body.classList.remove('mixer-open'); window.dispatchEvent(new Event('resize')); });
+    await sleep(400);
     const hud = () => ev(() => ({ key: document.getElementById('bh-key').textContent.trim(), sub: document.getElementById('bh-key-sub').textContent.trim(), scale: document.getElementById('bh-scale').textContent.trim(), chord: document.getElementById('bh-chord').textContent.trim(), next: document.getElementById('bh-chord-next').textContent.trim(), tab: (() => { const c = document.querySelector('#bh-tab canvas') || document.getElementById('bh-tab'); if (!c || !c.getContext) return document.querySelectorAll('#bh-tab *').length; const x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < x.length; i += 16) if (x[i] > 0) n++; return n; })(), strings: document.getElementById('bh-strings').textContent.trim() }));
     const h0 = await hud();
     check('HUD: tonalidad, escala, acorde y tablatura dibujados', h0.key !== '—' && h0.scale.length > 5 && h0.tab > 10, h0);
@@ -121,6 +123,29 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     await page.keyboard.press('Escape'); // cierra
     await sleep(300);
     check('Esc desde el buscador: borra y después cierra la biblioteca', cleared && !(await ev(() => document.body.classList.contains('library-open'))));
+
+    // ---------------- Consola abierta: decks arriba, lista de temas abajo (en la pantalla del usuario y en la grande)
+    const layout = () => ev(() => {
+        const R = s => document.querySelector(s).getBoundingClientRect();
+        const mixer = R('#mixer-panel'), left = R('.panel-left'), list = R('#setlist-tracks');
+        const rows = [...document.querySelectorAll('.track-item')].map(e => e.getBoundingClientRect()).filter(b => b.height > 0 && b.top >= list.top - 1 && b.bottom <= list.bottom + 1);
+        const cut = [...document.querySelectorAll('#mixer-panel .mx-btn, #mixer-panel .mx-knob, #mixer-panel .mx-fader, #mixer-panel select')]
+            .filter(e => { const b = e.getBoundingClientRect(); return b.height > 0 && (b.bottom > mixer.bottom + 1 || b.top < mixer.top - 1 || b.right > mixer.right + 1); }).length;
+        return { debajo: left.top >= mixer.bottom, filas: rows.length, alto: rows.length ? Math.round(rows[0].height) : 0, cortados: cut, entra: left.bottom <= innerHeight + 1 };
+    });
+    await ev(() => { document.body.classList.add('mixer-open'); window.dispatchEvent(new Event('resize')); });
+    await page.setViewport({ width: 1536, height: 704, deviceScaleFactor: 1.25 }); // 1920x1080 al 125 %
+    await sleep(600);
+    const lay1 = await layout();
+    check('consola abierta (1920x1080 al 125 %): lista abajo, 6 temas a la vista, nada cortado', lay1.debajo && lay1.filas >= 6 && lay1.alto <= 30 && lay1.cortados === 0 && lay1.entra, lay1);
+    await ev(() => djApp.browse(20));
+    await sleep(700);
+    const sel = await ev(() => { const l = document.getElementById('setlist-tracks').getBoundingClientRect(), s = document.querySelector('.track-item.selected'); if (!s) return null; const b = s.getBoundingClientRect(); return { tema: +s.dataset.index + 1, visible: b.top >= l.top - 1 && b.bottom <= l.bottom + 1 }; });
+    check('BROWSE recorre la lista de abajo y el tema elegido queda a la vista', !!sel && sel.visible, sel);
+    await page.setViewport({ width: 1600, height: 1000 });
+    await sleep(600);
+    const lay2 = await layout();
+    check('consola abierta (1600x1000): lista abajo con más temas, nada cortado', lay2.debajo && lay2.filas > lay1.filas && lay2.cortados === 0 && lay2.entra, lay2);
 
     // ---------------- Atajos
     await page.keyboard.press('p');

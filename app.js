@@ -547,7 +547,7 @@
                 </div>
                 <div class="track-meta">
                     <div class="track-duration">${fmtClock(planSeconds(t))}</div>
-                    <div class="track-bpm">${bpm} BPM</div>
+                    <div class="track-bpm">${bpm}<span class="u"> BPM</span></div>
                 </div>
                 <button type="button" class="btn-delete-track" title="Quitar del setlist (se guarda en setlist.csv)"><i class="fa-solid fa-trash-can"></i></button>`;
             item.addEventListener('click', e => {
