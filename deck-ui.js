@@ -174,22 +174,75 @@
         d.cuePoint = track ? barTimeFor(track, parseInt(track.entryBar) || 1, id) : 0;
     }
 
+    // La biblioteca se recargó (por ejemplo, cada tanto mientras se analizan temas): si el deck
+    // tiene el mismo tema, no se tocan el loop (EXTENDER), el punto de CUE ni nada de lo que suena
+    function refreshDeck(id) {
+        const d = D[id];
+        const track = app().deckTrack ? app().deckTrack(id) : null;
+        if (track !== d.track || !hasTrack(id)) { onSourceLoaded(id); return; }
+        const libId = libIdFor(track);
+        if (libId !== d.libId || !d.info) { d.libId = libId; loadAnalysis(d); }
+    }
+
     // -------------------------------------------------------------------------
     // Transporte
     // -------------------------------------------------------------------------
     function togglePlay(id) {
         const d = D[id];
         if (!hasTrack(id)) { flash(`Deck ${id} sin tema cargado`); return; }
-        if (app().setDeckPlaying) app().setDeckPlaying(id, d.el.paused);
-        else d.el.paused ? d.el.play() : d.el.pause();
+        // CUE apretado + PLAY: al soltar el CUE sigue sonando
+        if (d.cueHold) { d.cueHold.keep = true; updateButtons(); return; }
+        setPlaying(id, d.el.paused);
     }
 
+    function setPlaying(id, play) {
+        const el = D[id].el;
+        if (app().setDeckPlaying) app().setDeckPlaying(id, play);
+        else if (play) el.play(); else el.pause();
+    }
+
+    // CUE como en las bandejas de cabina:
+    // · sonando: vuelve al punto de CUE y pausa;
+    // · parado en el punto de CUE: suena mientras lo tenés apretado y al soltar vuelve al punto
+    //   (si mientras tanto apretás PLAY, sigue sonando);
+    // · parado en otro lado: marca ahí el punto de CUE.
+    const atCue = id => Math.abs(pos(id) - D[id].cuePoint) < 0.03;
+    function cueDown(id) {
+        const d = D[id];
+        if (!hasTrack(id) || d.cueHold) return;
+        if (!d.el.paused) {
+            // primero se para: así el salto es inmediato y el próximo toque ya lo encuentra en el punto
+            setPlaying(id, false);
+            seek(id, d.cuePoint);
+            return;
+        }
+        if (!atCue(id)) {
+            d.cuePoint = snapBeat(id, pos(id));
+            seek(id, d.cuePoint);
+            return;
+        }
+        d.cueHold = { keep: false };
+        setPlaying(id, true);
+        updateButtons();
+    }
+    function cueUp(id) {
+        const d = D[id], h = d.cueHold;
+        if (!h) return;
+        d.cueHold = null;
+        if (!h.keep && hasTrack(id)) {
+            setPlaying(id, false);
+            seek(id, d.cuePoint);
+        }
+        updateButtons();
+    }
+
+    // Un toque de CUE sin «mantener» (atajos viejos y otros módulos)
     function cuePress(id) {
         const d = D[id];
         if (!hasTrack(id)) return;
         if (!d.el.paused) {
             seek(id, d.cuePoint);
-            if (app().setDeckPlaying) app().setDeckPlaying(id, false); else d.el.pause();
+            setPlaying(id, false);
         } else {
             d.cuePoint = snapBeat(id, pos(id));
             seek(id, d.cuePoint);
@@ -399,8 +452,25 @@
         const d = D[id];
         if (d.wl) requestExit(d, false);
         d.loop = Object.assign({ start, end, bars }, extra);
+        d.lastLoop = { start, end, bars };
         updateButtons();
         return d.loop;
+    }
+
+    // RELOOP: vuelve a activar el último loop (salta a su principio, en la misma fase de beat)
+    function reloop(id) {
+        const d = D[id];
+        if (!hasTrack(id)) return;
+        const L = d.lastLoop;
+        if (!L) { flash(`Deck ${id}: todavía no hiciste un loop en este tema`); return; }
+        const p = pos(id);
+        setLoop(id, L.start, L.end, L.bars);
+        if (p < L.start - 0.01 || p > L.end + 0.01) {
+            const g = deckGrid(id);
+            let fr = ((p - g.offset) / g.beat) % 1;
+            if (fr < 0) fr += 1;
+            seek(id, L.start + (fr * g.beat) % (L.end - L.start), { keepLoop: true, compensate: true });
+        }
     }
 
     function loopBars(id, bars) {
@@ -454,7 +524,7 @@
 
     function resetLoop(d) {
         if (d.wl && engine.ready) engine.deck(d.id).loopCmd({ type: 'reset' });
-        d.wl = null; d.loop = null; d.loopIn = null; d.map = null;
+        d.wl = null; d.loop = null; d.loopIn = null; d.map = null; d.lastLoop = null; d.cueHold = null;
         d.contPos = null; d.contFrame = 0;
     }
 
@@ -856,7 +926,7 @@
     // -------------------------------------------------------------------------
     // Construcción de la interfaz
     // -------------------------------------------------------------------------
-    function btn(html, cls, title, midiId, midiLabel) {
+    function btn(html, cls, title, midiId, midiLabel, midiDef) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = `mx-btn ${cls}`;
@@ -864,9 +934,19 @@
         if (title) b.title = title;
         if (midiId) {
             b.dataset.midiId = midiId;
-            if (window.djMidi) window.djMidi.register(midiId, { label: midiLabel || title, type: 'button', press: () => b.dispatchEvent(new MouseEvent('click')) });
+            if (window.djMidi) window.djMidi.register(midiId, Object.assign({ label: midiLabel || title, type: 'button', press: () => b.dispatchEvent(new MouseEvent('click')) }, midiDef));
         }
         return b;
+    }
+
+    // Botón que se mantiene apretado (CUE): mouse o dedo
+    function holdButton(b, down, up) {
+        b.addEventListener('pointerdown', e => {
+            if (e.button !== 0) return;
+            try { b.setPointerCapture(e.pointerId); } catch (err) { }
+            down();
+        });
+        ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => b.addEventListener(ev, up));
     }
 
     function buildWaves(host) {
@@ -881,6 +961,7 @@
                 <button type="button" class="mx-btn dk-q" id="dk-quantize" title="Quantize: cues, loops y saltos se ajustan al beat">Q</button>
                 <label class="dk-inline" title="Tamaño del salto de compases (botones ‹ ›)">SALTO
                     <select id="dk-jump-bars">
+                        <option value="0.25">1 beat</option><option value="0.5">2 beats</option>
                         <option value="1">1 comp.</option><option value="2">2 comp.</option><option value="4">4 comp.</option>
                         <option value="8">8 comp.</option><option value="16">16 comp.</option><option value="32">32 comp.</option>
                     </select>
@@ -888,13 +969,17 @@
                 <span class="dk-sep"></span>
                 <span class="dk-looper" id="dk-looper" title="Loops sin cortes (grabación del propio deck)">LOOPER</span>
                 <span class="dk-sep"></span>
+                <span class="dk-phase-val" id="dk-phase-val" title="Fase entre los decks: cuánto se adelanta (+) o se atrasa (−) el beat del otro deck contra el que está al aire">FASE —</span>
+                <button type="button" class="mx-btn" id="dk-grid-edit" title="Editar la grilla de los decks (correrla, el 1, BPM ×2 o ÷2). Se guarda sola en la biblioteca">GRILLA</button>
+                <span class="dk-sep"></span>
                 <button type="button" class="mx-btn" id="btn-midi-learn" title="Asignar controles de pantalla a tu controlador MIDI"><i class="fa-solid fa-plug"></i> MIDI LEARN</button>
                 <button type="button" class="mx-btn" id="btn-midi-clear" title="Borrar asignaciones MIDI aprendidas"><i class="fa-solid fa-eraser"></i></button>
                 <span class="dk-midi-status" id="midi-learn-status"></span>
                 <span class="dk-flash" id="dk-flash"></span>
             </div>
-            <div class="dk-wave-row dk-wave-a"><span class="dk-wave-tag">A</span><canvas class="dk-zoom" data-deck="A"></canvas></div>
-            <div class="dk-wave-row dk-wave-b"><span class="dk-wave-tag">B</span><canvas class="dk-zoom" data-deck="B"></canvas></div>`;
+            <div class="dk-wave-row dk-wave-a"><span class="dk-wave-tag">A</span><canvas class="dk-zoom" data-deck="A"></canvas>${gridToolsHtml('A')}</div>
+            <div class="dk-phase-row"><canvas class="dk-phase" id="dk-phase" title="Fase entre los decks (centro = juntos)"></canvas></div>
+            <div class="dk-wave-row dk-wave-b"><span class="dk-wave-tag">B</span><canvas class="dk-zoom" data-deck="B"></canvas>${gridToolsHtml('B')}</div>`;
         host.insertBefore(wrap, host.firstChild);
 
         ['A', 'B'].forEach(id => {
@@ -917,6 +1002,11 @@
             c.addEventListener('wheel', e => { e.preventDefault(); setZoom(zoomIdx + (e.deltaY > 0 ? 1 : -1)); }, { passive: false });
         });
 
+        wrap.querySelector('#dk-grid-edit').addEventListener('click', () => setGridEdit(!gridEdit));
+        wrap.querySelectorAll('.dk-grid-tools').forEach(box => box.addEventListener('click', e => {
+            const b = e.target.closest('[data-g]');
+            if (b) gridAction(box.dataset.deck, b.dataset.g, e.shiftKey);
+        }));
         wrap.querySelector('#dk-zoom-in').addEventListener('click', () => setZoom(zoomIdx - 1));
         wrap.querySelector('#dk-zoom-out').addEventListener('click', () => setZoom(zoomIdx + 1));
         const qBtn = wrap.querySelector('#dk-quantize');
@@ -927,11 +1017,155 @@
         });
         const jump = wrap.querySelector('#dk-jump-bars');
         jump.value = String(jumpBars);
-        jump.addEventListener('change', () => { jumpBars = parseInt(jump.value) || 4; localStorage.setItem('dj_palooza_jump', jumpBars); });
+        jump.addEventListener('change', () => { jumpBars = parseFloat(jump.value) || 4; localStorage.setItem('dj_palooza_jump', jumpBars); });
 
         wrap.querySelector('#btn-midi-learn').addEventListener('click', () => window.djMidi && window.djMidi.setLearning(!window.djMidi.isLearning()));
         wrap.querySelector('#btn-midi-clear').addEventListener('click', () => window.djMidi && window.djMidi.clearAll());
         setZoom(zoomIdx);
+    }
+
+    // -------------------------------------------------------------------------
+    // Medidor de fase entre los decks
+    // -------------------------------------------------------------------------
+    let phaseEma = null;
+    function phaseInfo() {
+        const st = app().state ? app().state() : null;
+        const m = st && st.activeDeck ? st.activeDeck : 'A', s = other(m);
+        if (!hasTrack(m) || !hasTrack(s) || !D[m].track || !D[s].track) return null;
+        const diff = beatPos(s) - beatPos(m);
+        const beats = wrapHalf(diff);                                  // + = el otro va adelantado
+        const ms = beats * deckGrid(s).beat / (baseRate(s) || 1) * 1000;
+        const barOff = Math.round(((diff % 4) + 6) % 4 - 2);           // beats corridos dentro del compás
+        return { m, s, beats, ms, barOff, playing: isPlaying(m) && isPlaying(s) };
+    }
+
+    function drawPhase() {
+        const c = document.getElementById('dk-phase');
+        const val = document.getElementById('dk-phase-val');
+        if (!c) return;
+        sizeCanvas(c);
+        const ctx = c.getContext('2d');
+        const w = c.width, h = c.height, dpr = window.devicePixelRatio || 1;
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(255,255,255,0.05)';
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(255,255,255,0.18)';
+        [0.25, 0.75].forEach(f => ctx.fillRect(Math.round(w * f), h * 0.3, dpr, h * 0.4));
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.fillRect(Math.round(w / 2 - dpr / 2), 0, dpr, h);
+        const p = phaseInfo();
+        if (!p) { phaseEma = null; if (val) val.textContent = 'FASE —'; return; }
+        phaseEma = phaseEma === null || Math.abs(p.ms - phaseEma) > 30 ? p.ms : phaseEma * 0.75 + p.ms * 0.25;
+        const ms = phaseEma, a = Math.abs(ms);
+        const color = !p.playing ? 'rgba(255,255,255,0.35)' : a <= 10 ? '#22c55e' : a <= 25 ? '#eab308' : '#ef4444';
+        const x = w / 2 + clamp(p.beats / 0.5, -1, 1) * (w / 2 - 3 * dpr);
+        ctx.fillStyle = color;
+        ctx.fillRect(Math.min(x, w / 2), h * 0.25, Math.abs(x - w / 2), h * 0.5);
+        ctx.fillRect(x - 2 * dpr, 0, 4 * dpr, h);
+        if (val) {
+            const txt = `FASE ${p.s} ${ms >= 0 ? '+' : '−'}${a.toFixed(0)} ms${p.barOff ? ` · el 1 a ${p.barOff > 0 ? '+' : '−'}${Math.abs(p.barOff)} beat` : ''}`;
+            if (val.textContent !== txt) val.textContent = txt;
+            val.style.color = p.playing ? color : '';
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Editor de grilla en el deck (se guarda en la biblioteca: datos del usuario, mandan)
+    // -------------------------------------------------------------------------
+    let gridEdit = false;
+    function gridToolsHtml(id) {
+        return `<div class="dk-grid-tools" data-deck="${id}" hidden>
+            <div class="dk-grid-line">
+                <button type="button" class="mx-btn" data-g="earlier" title="Correr la grilla 5 ms hacia atrás (Shift: 1 ms)">‹</button>
+                <button type="button" class="mx-btn" data-g="later" title="Correr la grilla 5 ms hacia adelante (Shift: 1 ms)">›</button>
+                <button type="button" class="mx-btn" data-g="half" title="Correr la grilla medio beat (si quedó en el contratiempo)">½ BEAT</button>
+                <button type="button" class="mx-btn" data-g="one" title="El beat más cercano al cabezal pasa a ser el 1 del compás">EL 1 ACÁ</button>
+                <button type="button" class="mx-btn" data-g="undo" title="Volver a la grilla de antes de editar">DESHACER</button>
+            </div>
+            <div class="dk-grid-line">
+                <button type="button" class="mx-btn" data-g="div2" title="BPM a la mitad">÷2</button>
+                <button type="button" class="mx-btn" data-g="slower" title="BPM −0,01 (Shift: −0,1); queda fijo el beat del cabezal">−</button>
+                <span class="dk-grid-val" data-gv></span>
+                <button type="button" class="mx-btn" data-g="faster" title="BPM +0,01 (Shift: +0,1); queda fijo el beat del cabezal">+</button>
+                <button type="button" class="mx-btn" data-g="mul2" title="BPM al doble">×2</button>
+            </div>
+        </div>`;
+    }
+
+    function setGridEdit(on) {
+        gridEdit = !!on;
+        const b = document.getElementById('dk-grid-edit');
+        if (b) b.classList.toggle('active', gridEdit);
+        document.querySelectorAll('.dk-grid-tools').forEach(x => { x.hidden = !gridEdit; });
+        ['A', 'B'].forEach(updateGridTools);
+    }
+
+    function updateGridTools(id) {
+        const box = document.querySelector(`.dk-grid-tools[data-deck="${id}"]`);
+        if (!box || box.hidden) return;
+        const v = box.querySelector('[data-gv]');
+        const d = D[id];
+        if (!hasTrack(id) || !d.libId) { v.textContent = 'sin tema'; return; }
+        const g = deckGrid(id);
+        v.textContent = `${g.bpm.toFixed(2)} BPM · 1 en ${g.offset.toFixed(3)} s`;
+        box.querySelector('[data-g="undo"]').disabled = !(d.gridUndo && d.gridUndo.libId === d.libId);
+    }
+
+    function gridAction(id, what, fine) {
+        const d = D[id];
+        if (!hasTrack(id) || !d.libId || !d.info) { flash(`Deck ${id}: el tema no está en la biblioteca (o todavía no se analizó)`); return; }
+        const pilot = window.djPilot;
+        const tr = pilot && pilot.transition && pilot.transition();
+        if (tr && (tr.I === id || tr.O === id)) { flash('Esperá a que termine la mezcla para tocar la grilla'); return; }
+        const g = deckGrid(id);
+        if (!d.gridUndo || d.gridUndo.libId !== d.libId) d.gridUndo = { libId: d.libId, bpm: g.bpm, offset: g.offset };
+        const p = pos(id);
+        const nBeat = Math.round((p - g.offset) / g.beat);
+        const anchor = g.offset + nBeat * g.beat;
+        let bpm = g.bpm, off = g.offset;
+        const step = fine ? 0.001 : 0.005;
+        if (what === 'earlier') off -= step;
+        else if (what === 'later') off += step;
+        else if (what === 'half') off += g.beat / 2;
+        else if (what === 'one') off = anchor;
+        else if (what === 'mul2') bpm = g.bpm * 2;
+        else if (what === 'div2') bpm = g.bpm / 2;
+        else if (what === 'faster' || what === 'slower') {
+            bpm = g.bpm + (what === 'faster' ? 1 : -1) * (fine ? 0.1 : 0.01);
+            off = anchor - nBeat * (60 / bpm);
+        } else if (what === 'undo') {
+            if (!d.gridUndo || d.gridUndo.libId !== d.libId) return;
+            bpm = d.gridUndo.bpm; off = d.gridUndo.offset;
+            d.gridUndo = null;
+        }
+        if (!(bpm >= 40 && bpm <= 250)) { flash('Ese BPM queda fuera de rango'); return; }
+        // Con el BPM cambiando, SYNC seguiría a un tempo que no es: se apaga en los dos decks
+        if (Math.abs(bpm - g.bpm) > 1e-6) ['A', 'B'].forEach(x => { if (D[x].sync) toggleSync(x); });
+        setGrid(id, bpm, off);
+    }
+
+    function setGrid(id, bpm, offset) {
+        const d = D[id];
+        const bar = 240 / bpm;
+        bpm = Math.round(bpm * 1000) / 1000;
+        offset = Math.round((((offset % bar) + bar) % bar) * 10000) / 10000;
+        if (offset > bar - 0.0005) offset = 0;
+        d.info.bpm = bpm;
+        d.info.gridOffset = offset;
+        const lt = window.djLibrary && window.djLibrary.get(d.libId);
+        if (lt) { lt.bpm = bpm; lt.gridOffset = offset; }
+        updateGridTools(id);
+        const libId = d.libId;
+        clearTimeout(d.gridSaveT);
+        d.gridSaveT = setTimeout(async () => {
+            try {
+                const res = await fetch(`api/track/${encodeURIComponent(libId)}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bpm, gridOffset: offset })
+                });
+                if (!res.ok) throw new Error(`Error ${res.status}`);
+                flash(`Grilla guardada: ${bpm.toFixed(2)} BPM`);
+            } catch (e) { flash(`No se pudo guardar la grilla: ${e.message}`); }
+        }, 700);
     }
 
     function setZoom(i) {
@@ -974,12 +1208,13 @@
         const col = document.createElement('div');
         col.className = 'mx-col dk-transport';
         const play = btn('<i class="fa-solid fa-play"></i>', 'dk-play', `Play/pausa deck ${id}`, `${id}.play`, `Deck ${id} · Play/Pausa`);
-        const cue = btn('CUE', 'dk-cue', 'Parado: marca el punto de cue · Sonando: vuelve al cue y pausa', `${id}.cue`, `Deck ${id} · Cue`);
+        const cue = btn('CUE', 'dk-cue', 'Sonando: vuelve al punto de CUE y pausa · Parado en el CUE: suena mientras lo mantenés (con PLAY sigue) · Parado en otro lado: marca ahí el CUE',
+            `${id}.cue`, `Deck ${id} · Cue`, { press: () => cueDown(id), release: () => cueUp(id) });
         const sync = btn('SYNC', 'dk-sync', 'Igualar tempo y fase con el otro deck', `${id}.sync`, `Deck ${id} · Sync`);
         const nl = btn('<i class="fa-solid fa-backward"></i>', 'dk-nudge', 'Frenar (mantener apretado)');
         const nr = btn('<i class="fa-solid fa-forward"></i>', 'dk-nudge', 'Acelerar (mantener apretado)');
         play.addEventListener('click', () => togglePlay(id));
-        cue.addEventListener('click', () => cuePress(id));
+        holdButton(cue, () => cueDown(id), () => cueUp(id));
         sync.addEventListener('click', () => toggleSync(id));
         [[nl, -1], [nr, 1]].forEach(([b, dir]) => {
             b.addEventListener('pointerdown', () => nudgeStart(id, dir));
@@ -1008,10 +1243,10 @@
         });
         const half = btn('½', 'dk-loop-op', 'Loop a la mitad', `${id}.loop.half`, `Deck ${id} · Loop ½`);
         const dbl = btn('×2', 'dk-loop-op', 'Loop al doble', `${id}.loop.double`, `Deck ${id} · Loop ×2`);
-        const exit = btn('EXIT', 'dk-loop-op dk-loop-exit', 'Salir del loop', `${id}.loop.exit`, `Deck ${id} · Salir del loop`);
+        const exit = btn('EXIT', 'dk-loop-op dk-loop-exit', 'Salir del loop · sin loop: RELOOP (vuelve a activar el último)', `${id}.loop.exit`, `Deck ${id} · Salir del loop / Reloop`);
         half.addEventListener('click', () => loopResize(id, 0.5));
         dbl.addEventListener('click', () => loopResize(id, 2));
-        exit.addEventListener('click', () => loopExit(id));
+        exit.addEventListener('click', () => { if (D[id].loop) loopExit(id); else reloop(id); });
         loops.append(half, dbl, exit);
 
         // IN / OUT manual y saltos de compases
@@ -1039,7 +1274,7 @@
         col.append(row1, row2, pads, loops, lio, fx);
         if (id === 'A') strip.body.insertBefore(col, strip.body.firstChild);
         else strip.body.appendChild(col);
-        Object.assign(d.ui, { play, cue, sync, pads, loops, lin, echo, rev });
+        Object.assign(d.ui, { play, cue, sync, pads, loops, lin, echo, rev, exit });
         renderPads(d);
     }
 
@@ -1061,6 +1296,9 @@
             const icon = playing ? '<i class="fa-solid fa-pause"></i>' : '<i class="fa-solid fa-play"></i>';
             if (d.ui.play.innerHTML !== icon) d.ui.play.innerHTML = icon;
             d.ui.sync.classList.toggle('active', d.sync);
+            d.ui.cue.classList.toggle('active', !!d.cueHold);
+            const exitTxt = d.loop || !d.lastLoop ? 'EXIT' : 'RELOOP';
+            if (d.ui.exit && d.ui.exit.textContent !== exitTxt) d.ui.exit.textContent = exitTxt;
             Array.from(d.ui.loops.querySelectorAll('.dk-loop')).forEach(l =>
                 l.classList.toggle('active', !!d.loop && d.loop.bars === parseFloat(l.dataset.bars)));
             const ex = d.ui.loops.querySelector('.dk-loop-exit');
@@ -1137,7 +1375,7 @@
         const st = app().state ? app().state() : null;
         if (st && !st.isTransitioning) {
             const idle = other(st.activeDeck);
-            if (isPlaying(idle) && !isPlaying(st.activeDeck) && now - playingSince[idle] > 400 && app().promoteDeck) {
+            if (isPlaying(idle) && !isPlaying(st.activeDeck) && !D[idle].cueHold && now - playingSince[idle] > 400 && app().promoteDeck) {
                 app().promoteDeck(idle);
             }
         }
@@ -1148,6 +1386,8 @@
         requestAnimationFrame(tick);
         if (document.hidden || !document.body.classList.contains('mixer-open')) return;
         ['A', 'B'].forEach(id => { drawZoom(D[id]); drawOverview(D[id]); updateInfo(D[id]); });
+        drawPhase();
+        if (gridEdit) ['A', 'B'].forEach(updateGridTools);
     }
 
     function flash(text) {
@@ -1163,8 +1403,9 @@
     function keys(e) {
         if (e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
         const k = e.key.toLowerCase();
+        if (k === 'z' || k === 'n') { if (!e.repeat) cueDown(k === 'z' ? 'A' : 'B'); e.preventDefault(); return; }
         const map = {
-            z: () => cuePress('A'), x: () => togglePlay('A'), n: () => cuePress('B'), b: () => togglePlay('B'),
+            x: () => togglePlay('A'), b: () => togglePlay('B'),
             q: () => document.getElementById('dk-quantize').click()
         };
         const digit = e.code.match(/^Digit([1-8])$/);
@@ -1189,6 +1430,13 @@
         buildDeckControls('A');
         buildDeckControls('B');
         document.addEventListener('keydown', keys);
+        document.addEventListener('keyup', e => {
+            const k = (e.key || '').toLowerCase();
+            if (k === 'z') cueUp('A');
+            if (k === 'n') cueUp('B');
+        });
+        // Si la ventana pierde el foco con el CUE apretado, se suelta
+        window.addEventListener('blur', () => { cueUp('A'); cueUp('B'); });
         engine.on('change', e => { if (e && (e.param === 'looper' || e.param === 'echo' || e.param === 'reverb')) updateButtons(); });
         updateButtons();
         setInterval(logicTick, 16);
@@ -1200,9 +1448,10 @@
         setSync(id, on) { if (D[id].sync !== !!on) toggleSync(id); },
         glideToNative, cancelGlide, flash, libIdFor, snapBeat, beatJump, phraseLoop, setLoop,
         loopExit, loopBars, loopResize, loopInPress, loopOutPress, loopActive: id => D[id].loop, seamless: id => !!D[id].wl,
-        hotCue, cuePress, togglePlay, nudgeStart, nudgeEnd, toggleEcho, toggleReverb, echoOut, semitoneShift,
+        hotCue, cuePress, cueDown, cueUp, togglePlay, nudgeStart, nudgeEnd, toggleEcho, toggleReverb, echoOut, semitoneShift,
+        reloop, phaseInfo, setGridEdit, gridAction,
         jumpBars: () => jumpBars,
-        refresh(id) { onSourceLoaded(id); },
+        refresh(id) { refreshDeck(id); },
         invalidate(libId) { analysisCache.delete(libId); ['A', 'B'].forEach(id => { if (D[id].libId === libId) loadAnalysis(D[id]); }); }
     };
     document.addEventListener('DOMContentLoaded', init);

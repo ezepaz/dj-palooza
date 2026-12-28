@@ -29,6 +29,13 @@ PORT = int(os.environ.get("DJ_PALOOZA_PORT", "8000"))
 DEFAULT_MUSIC_DIRS = [os.path.join(os.path.expanduser("~"), "Music", "dj-palooza")]
 MUSIC_DIRS = [d for d in os.environ.get("DJ_PALOOZA_MUSIC", "").split(os.pathsep) if d] or DEFAULT_MUSIC_DIRS
 
+
+def music_dirs():
+    """Las carpetas de siempre más las que el usuario agregó desde la biblioteca (por ejemplo las de rekordbox)."""
+    extra = library.get_setting('musicDirsExtra', []) or []
+    seen = {os.path.normcase(os.path.normpath(d)) for d in MUSIC_DIRS}
+    return MUSIC_DIRS + [d for d in extra if os.path.normcase(os.path.normpath(d)) not in seen]
+
 mimetypes.add_type("audio/mp4", ".m4a")
 mimetypes.add_type("audio/flac", ".flac")
 mimetypes.add_type("audio/webm", ".webm")
@@ -131,13 +138,19 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
 
     def _api_get(self, path, query):
         if path == '/api/library':
-            return self._json({'tracks': library.list_tracks(), 'musicDirs': MUSIC_DIRS})
+            return self._json({'tracks': library.list_tracks(), 'musicDirs': music_dirs()})
         if path == '/api/playlists':
             return self._json({'playlists': library.list_playlists()})
         if path == '/api/mixes':
             return self._json({'mixes': library.list_mixes()})
+        if path == '/api/history':
+            return self._json({'history': library.list_history()})
         if path == '/api/analyze/status':
             return self._json(library.analysis_queue.get_status())
+        if path == '/api/rekordbox/status':
+            # Lo guardado de rekordbox: cuántos temas, cuántos ya están en la biblioteca y en qué carpetas
+            return self._json(dict(library.rb_summary(), xml=library.get_setting('rekordboxXmlInfo'),
+                                   musicDirs=music_dirs(), extraDirs=library.get_setting('musicDirsExtra', []) or []))
         if path == '/api/rekordbox/export':
             ids = [i for i in (query.get('playlists', [''])[0] or '').split(',') if i]
             body = rekordbox_xml.export_xml(ids or None).encode('utf-8')
@@ -216,10 +229,33 @@ class DJPaloozaHandler(http.server.SimpleHTTPRequestHandler):
 
     def _api_post(self, path, data):
         if path == '/api/library/scan':
-            result = library.scan(MUSIC_DIRS)
+            result = library.scan(music_dirs())
+            result['rekordbox'] = rekordbox_xml.apply_stored(result.get('addedIds'))
             if data.get('analyze', True):
                 library.analysis_queue.enqueue_unanalyzed()
             return self._json(result)
+        if path == '/api/library/folders':
+            # Agregar o sacar carpetas de música (las de siempre no se pueden sacar)
+            extra = [d for d in (library.get_setting('musicDirsExtra', []) or [])]
+            norm = lambda d: os.path.normcase(os.path.normpath(d))
+            for d in data.get('add') or []:
+                d = os.path.normpath(str(d))
+                if not os.path.isdir(d):
+                    raise ValueError(f'No existe la carpeta {d}')
+                if norm(d) not in {norm(x) for x in extra + MUSIC_DIRS}:
+                    extra.append(d)
+            gone = {norm(d) for d in data.get('remove') or []}
+            extra = [d for d in extra if norm(d) not in gone]
+            library.set_setting('musicDirsExtra', extra)
+            result = library.scan(music_dirs())
+            result['rekordbox'] = rekordbox_xml.apply_stored(result.get('addedIds'))
+            library.analysis_queue.enqueue_unanalyzed()
+            return self._json(dict(result, musicDirs=music_dirs(), extraDirs=extra))
+        if path == '/api/history':
+            r = library.add_play(str(data.get('trackId') or ''), data.get('deck'), data.get('seconds'))
+            if not r:
+                raise KeyError('Tema no existe')
+            return self._json(r)
         if path == '/api/analyze':
             ids = data.get('ids')
             if ids:
@@ -376,8 +412,19 @@ class ThreadingSimpleServer(socketserver.ThreadingMixIn, socketserver.TCPServer)
 
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
-    summary = library.scan(MUSIC_DIRS)
-    print(f"Biblioteca: {summary['total']} temas en {', '.join(MUSIC_DIRS)} "
+    summary = library.scan(music_dirs())
+    # rekordbox: si hay un XML nuevo en la carpeta de la app, se guarda todo lo que trae
+    try:
+        cap = rekordbox_xml.capture_on_start()
+        if cap:
+            print(f"rekordbox: guardados los datos de {cap['stored']} temas de {cap['file']} "
+                  f"(metadatos nuevos en {cap['meta']} de la biblioteca; {cap['factory']} archivos de fábrica ignorados)")
+        rb = rekordbox_xml.apply_stored(summary.get('addedIds'))
+        if rb.get('applied'):
+            print(f"rekordbox: {rb['applied']} temas nuevos entraron con su grilla, tonalidad y cues")
+    except Exception as e:
+        print(f"[rekordbox] no se pudo leer el XML: {e}")
+    print(f"Biblioteca: {summary['total']} temas en {', '.join(music_dirs())} "
           f"({summary['added']} nuevos, {summary['missing']} faltantes)")
     # DJ_PALOOZA_ANALYZE=0: no analizar en segundo plano al arrancar (se puede pedir desde la biblioteca)
     if os.environ.get("DJ_PALOOZA_ANALYZE", "1") == "0":

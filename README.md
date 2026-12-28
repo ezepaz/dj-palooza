@@ -37,6 +37,26 @@ Abrí `http://localhost:8000` en **Chrome o Edge**. El audio arranca con el prim
 - **CONSOLA** (`M`): decks completos con formas de onda, hot cues, loops y el mixer.
   **BIBLIOTECA** (`L`). **VJ** (`V`): visuales a pantalla completa para proyectar.
 
+## Decks (en la consola)
+
+Funcionan como cualquier equipo de cabina:
+
+- **CUE:** sonando, vuelve al punto de CUE y para. Parado en el punto, **suena mientras lo
+  mantenés apretado** y al soltar vuelve; si mientras lo tenés apretado le das PLAY, sigue sonando.
+  Parado en otro lado, marca ahí el punto (al beat, con quantize). Igual con el mouse, con las
+  teclas `Z`/`N` y con el CUE del WeGO3.
+- **Loops:** 1 a 32 compases, ½ y ×2, IN/OUT a mano. **EXIT** sale del loop; sin loop, el mismo
+  botón dice **RELOOP** y vuelve a activar el último. Los saltos (‹ ›) mueven el loop si está activo.
+- **SALTO:** tamaño del salto de los botones ‹ ›: 1 o 2 beats, o de 1 a 32 compases.
+- **FASE:** la rayita entre las dos formas de onda y el número de la barra de arriba muestran cuánto
+  se adelanta (+) o se atrasa (−) el beat del otro deck contra el que está al aire. Verde: juntos
+  (menos de 10 ms). Si el 1 de los compases no coincide, lo avisa («el 1 a +1 beat»).
+- **GRILLA:** editor de la grilla sobre cada forma de onda: ‹ › la corren 5 ms (con `Shift`, 1 ms),
+  **½ BEAT** la corre medio beat (cuando quedó en el contratiempo), **EL 1 ACÁ** hace que el beat
+  más cercano al cabezal sea el 1 del compás, **÷2 / ×2** y **− / +** corrigen el BPM (queda fijo el
+  beat que tenés en el cabezal). Se guarda sola en la biblioteca y **DESHACER** vuelve a como estaba.
+  Si tocás el BPM, SYNC se apaga en los dos decks.
+
 ## Piloto automático
 
 Mezcla el setlist solo. Calcula cuándo arrancar para que el tema que entra llegue a su compás de
@@ -114,7 +134,7 @@ hacés, sin explicarle nada. Después la repite él.
 | Control | Acción | Con SHIFT |
 |---|---|---|
 | PLAY | Play / pausa | |
-| CUE | Cue | Volver al inicio |
+| CUE | Cue como en cabina (mantenido: preescucha) | Volver al inicio |
 | SYNC | Sincronizar con el otro deck | Tempo original |
 | Rueda (jog) | Sonando: empujar o frenar (como un vinilo). Parado: buscar | Búsqueda rápida |
 | TEMPO | Tempo del deck | |
@@ -147,8 +167,8 @@ hacés, sin explicarle nada. Después la repite él.
 | `V` | VJ (`Esc` sale) |
 | `M` | Consola |
 | `L` | Biblioteca (`Esc` borra la búsqueda y después cierra; `Enter` carga el tema elegido) |
-| `Z` / `X` | Cue / play del deck A |
-| `N` / `B` | Cue / play del deck B |
+| `Z` / `X` | Cue (se mantiene apretado) / play del deck A |
+| `N` / `B` | Cue (se mantiene apretado) / play del deck B |
 | `1`–`8` | Hot cues del deck A (`Shift`: deck B) |
 | `Q` | Quantize |
 
@@ -169,6 +189,12 @@ reglas de dj-palooza.
 
 - **Tipo y energía:** clic en un tema ya seleccionado para cambiarlos.
 - **BPM y tonalidad:** `Shift`+clic para corregirlos a mano (la tablatura se vuelve a calcular).
+- **Estrellas y color:** clic en una estrella (otro clic en la misma las saca); clic en la rayita
+  de color al lado del título para ir cambiando el color del tema.
+- **Género, álbum, año, sello y comentario:** el género se ve en su columna y lo demás al pasar el
+  mouse; el buscador también busca en todo eso.
+- **Carpetas:** abajo en la barra lateral. Las que agregás desde la parte de rekordbox se pueden
+  sacar con la ×.
 
 ## rekordbox (opcional)
 
@@ -176,10 +202,24 @@ dj-palooza no necesita rekordbox. Si lo tenés, podés aprovechar su trabajo con
 sin tocar su base interna. Los botones están en la barra lateral de la biblioteca.
 
 - **Importar XML:** en rekordbox, *File → Export Collection in xml format*; después elegí ese
-  archivo. Trae BPM y beatgrid, tonalidad, hot cues y playlists, y enlaza los temas por ruta o
-  por nombre de archivo. **Revertir importación** vuelve al análisis propio.
+  archivo. Trae BPM y beatgrid, tonalidad, hot cues, álbum, género, año, sello, comentario,
+  estrellas, color y playlists, y enlaza los temas por ruta o por nombre de archivo. No pisa lo que
+  ya corregiste vos. **Revertir importación** vuelve al análisis propio.
+- **Todo queda guardado:** al importar (o al arrancar el servidor, si dejás el XML en la carpeta de
+  la app como `export-recordbox.xml`) se guarda en la base todo lo que trae el XML, también de los
+  temas que todavía no están en tu biblioteca: BPM variable, memory cues y loops incluidos. Así no
+  se pierde aunque desinstales rekordbox. Los archivos de fábrica de rekordbox no se guardan.
+- **Carpetas de rekordbox:** la barra lateral muestra cuántos temas de rekordbox hay guardados y las
+  carpetas que todavía no agregaste, con un botón **AGREGAR**. Los temas entran ya con su grilla,
+  tonalidad, cues y datos, y después se analizan de a poco. Si un archivo es copia de uno que ya
+  está (mismo nombre y tamaño en otra carpeta), no se agrega dos veces.
 - **Exportar XML:** la playlist o el set abierto (o toda la colección) en formato rekordbox, con
-  beatgrid, tonalidad, hot cues y los compases IN/OUT como memory cues.
+  beatgrid (el BPM variable de rekordbox si no tocaste la grilla), tonalidad, hot cues con su color,
+  memory cues y loops, los compases IN/OUT como memory cues y los datos del tema (género,
+  estrellas, color, etc.). Sirve para llevar todo a otro programa que lea ese formato.
+- **Antes de que se vaya rekordbox:** hacé también su copia de seguridad oficial (*Archivo →
+  Biblioteca → Hacer copia de seguridad de la biblioteca*) y guardala aparte; dj-palooza no la
+  abre, pero es tuya.
 
 ## Detalles técnicos
 

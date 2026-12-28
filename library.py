@@ -106,6 +106,28 @@ def _init_schema(conn):
             enabled INTEGER DEFAULT 1,
             data TEXT
         );
+        -- Todo lo que rekordbox sabía de cada tema (de su XML oficial), aunque el tema todavía no
+        -- esté en la biblioteca: al agregarlo después, entra con su grilla, tonalidad y cues
+        CREATE TABLE IF NOT EXISTS rekordbox (
+            path_key TEXT PRIMARY KEY,
+            name_key TEXT,
+            data TEXT,
+            imported REAL
+        );
+        CREATE INDEX IF NOT EXISTS rekordbox_name ON rekordbox(name_key);
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        );
+        -- Historial: cada vez que un tema sonó en el master (al menos 30 s)
+        CREATE TABLE IF NOT EXISTS history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            track_id TEXT NOT NULL,
+            played_at REAL,
+            deck TEXT,
+            seconds REAL
+        );
+        CREATE INDEX IF NOT EXISTS history_track ON history(track_id);
         """)
         cols = {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}
         for name, decl in (("bass", "TEXT"), ("bass_version", "INTEGER DEFAULT 0"),
@@ -156,8 +178,13 @@ def scan(music_dirs):
     """Agrega/actualiza los temas de las carpetas. Devuelve un resumen."""
     conn = db()
     seen = set()
-    added = updated = 0
+    added = updated = copies = 0
+    added_ids = []
     now = time.time()
+    with _db_lock:
+        # Archivos que ya están (nombre y tamaño): una copia en otra carpeta no es un tema nuevo
+        known = {((r["filename"] or "").lower(), r["size"]): r["id"]
+                 for r in conn.execute("SELECT id, filename, size FROM tracks WHERE missing=0")}
     for base in music_dirs:
         if not os.path.isdir(base):
             continue
@@ -174,6 +201,11 @@ def scan(music_dirs):
                 st = os.stat(path)
                 with _db_lock:
                     row = conn.execute("SELECT path, size, mtime FROM tracks WHERE id=?", (tid,)).fetchone()
+                    copy_of = known.get((name.lower(), st.st_size)) if row is None else None
+                    if copy_of:
+                        seen.add(copy_of)
+                        copies += 1
+                        continue
                     if row is None:
                         artist, title = _read_tags(path)
                         p_artist, p_title = _parse_name(path)
@@ -184,6 +216,8 @@ def scan(music_dirs):
                             (tid, path, name, ext, st.st_size, st.st_mtime, yid.group(1) if yid else None,
                              title or p_title, artist or p_artist, now))
                         added += 1
+                        added_ids.append(tid)
+                        known[(name.lower(), st.st_size)] = tid
                     else:
                         changed = row["size"] != st.st_size or abs((row["mtime"] or 0) - st.st_mtime) > 1
                         conn.execute(
@@ -197,7 +231,8 @@ def scan(music_dirs):
         missing = [i for i in ids if i not in seen]
         conn.executemany("UPDATE tracks SET missing=1 WHERE id=?", [(i,) for i in missing])
         conn.commit()
-    return {"total": len(seen), "added": added, "updated": updated, "missing": len(missing)}
+    return {"total": len(seen), "added": added, "updated": updated, "missing": len(missing), "addedIds": added_ids,
+            "copies": copies}
 
 
 # =============================================================================
@@ -228,7 +263,7 @@ def _bass_version():
     return bass.BASS_VERSION
 
 
-def _row_to_track(row, full=False, cuts=None):
+def _row_to_track(row, full=False, cuts=None, plays=None):
     analysis = json.loads(row["analysis"]) if row["analysis"] else None
     user = json.loads(row["user"] or "{}")
     t = {
@@ -245,10 +280,13 @@ def _row_to_track(row, full=False, cuts=None):
         "layer": user.get("layer", ""),
         "notes": user.get("notes", ""),
         "fromRekordbox": bool(user.get("rekordbox")),
+        **{k: user.get(k) for k in META_FIELDS if user.get(k) not in (None, "")},
         "bass": _has_col(row, "bass_version") and row["bass_version"] == _bass_version(),
         "stems": bool(_has_col(row, "stems_gain") and row["stems_gain"]),
         "stemsGain": row["stems_gain"] if _has_col(row, "stems_gain") else None,
     }
+    if plays and row["id"] in plays:
+        t["plays"], t["lastPlayed"] = plays[row["id"]]
     a = analysis or {}
     t["duration"] = a.get("duration")
     t["bpm"] = user.get("bpm") or a.get("bpm")
@@ -269,13 +307,49 @@ def list_tracks():
     with _db_lock:
         rows = db().execute("SELECT * FROM tracks WHERE missing=0 ORDER BY title COLLATE NOCASE").fetchall()
     cuts = _energy_thresholds()
-    return [_row_to_track(r, cuts=cuts) for r in rows]
+    plays = _play_counts()
+    return [_row_to_track(r, cuts=cuts, plays=plays) for r in rows]
 
 
 def get_track(tid, full=True):
     with _db_lock:
         row = db().execute("SELECT * FROM tracks WHERE id=?", (tid,)).fetchone()
-    return _row_to_track(row, full=full, cuts=_energy_thresholds()) if row else None
+    return _row_to_track(row, full=full, cuts=_energy_thresholds(), plays=_play_counts(tid)) if row else None
+
+
+# =============================================================================
+# Historial de reproducciones
+# =============================================================================
+def _play_counts(tid=None):
+    """{id: (veces, última vez)} de lo que sonó en dj-palooza."""
+    q = "SELECT track_id, COUNT(*) AS n, MAX(played_at) AS last FROM history"
+    with _db_lock:
+        rows = db().execute(q + (" WHERE track_id=?" if tid else "") + " GROUP BY track_id", (tid,) if tid else ()).fetchall()
+    return {r["track_id"]: (r["n"], r["last"]) for r in rows}
+
+
+def add_play(tid, deck=None, seconds=None):
+    with _db_lock:
+        if not db().execute("SELECT 1 FROM tracks WHERE id=?", (tid,)).fetchone():
+            return None
+        db().execute("INSERT INTO history (track_id, played_at, deck, seconds) VALUES (?,?,?,?)",
+                     (tid, time.time(), str(deck or '')[:2] or None, float(seconds) if seconds else None))
+        db().commit()
+    n, last = _play_counts(tid).get(tid, (0, None))
+    return {"id": tid, "plays": n, "lastPlayed": last}
+
+
+def list_history(limit=500):
+    with _db_lock:
+        rows = db().execute(
+            "SELECT h.track_id, h.played_at, h.deck, t.title, t.artist, t.user FROM history h "
+            "LEFT JOIN tracks t ON t.id = h.track_id ORDER BY h.played_at DESC, h.id DESC LIMIT ?", (int(limit),)).fetchall()
+    out = []
+    for r in rows:
+        user = json.loads(r["user"] or "{}") if r["user"] else {}
+        out.append({"trackId": r["track_id"], "playedAt": r["played_at"], "deck": r["deck"],
+                    "title": user.get("title") or r["title"], "artist": user.get("artist") or r["artist"]})
+    return out
 
 
 def get_path(tid):
@@ -294,7 +368,8 @@ def get_waveform(tid):
 
 
 USER_FIELDS = {"title", "artist", "layer", "notes", "bpm", "gridOffset", "key", "camelot", "energy", "entryBar", "exitBar",
-               "rekordbox"}
+               "rekordbox", "album", "genre", "year", "label", "comment", "rating", "color", "dateAdded", "rbPlayCount"}
+META_FIELDS = ("album", "genre", "year", "label", "comment", "rating", "color", "dateAdded", "rbPlayCount")
 
 
 def update_user(tid, fields):
@@ -425,6 +500,101 @@ def delete_mix(mid):
 
 
 # =============================================================================
+# Lo que rekordbox sabía de cada tema (guardado de su XML oficial)
+# =============================================================================
+def _rb_keys(path):
+    p = os.path.normcase(os.path.normpath(path)) if path else ""
+    return p, os.path.basename(p)
+
+
+def rb_store(entries):
+    """Guarda (o reemplaza) los datos de rekordbox de cada archivo. Devuelve cuántos."""
+    now = time.time()
+    rows = []
+    for e in entries:
+        pk, nk = _rb_keys(e.get("path"))
+        if pk:
+            rows.append((pk, nk, json.dumps(e, ensure_ascii=False), now))
+    with _db_lock:
+        db().executemany("INSERT OR REPLACE INTO rekordbox (path_key, name_key, data, imported) VALUES (?,?,?,?)", rows)
+        db().commit()
+    return len(rows)
+
+
+def rb_find(path):
+    """Datos de rekordbox de este archivo: por ruta y, si se movió, por nombre de archivo."""
+    pk, nk = _rb_keys(path)
+    if not pk:
+        return None
+    with _db_lock:
+        r = db().execute("SELECT data FROM rekordbox WHERE path_key=?", (pk,)).fetchone()
+        if not r:
+            r = db().execute("SELECT data FROM rekordbox WHERE name_key=? ORDER BY imported DESC LIMIT 1", (nk,)).fetchone()
+    return json.loads(r["data"]) if r else None
+
+
+def rb_summary():
+    """Cuántos temas de rekordbox hay guardados, cuántos están en la biblioteca y en qué carpetas."""
+    with _db_lock:
+        rows = db().execute("SELECT path_key, data FROM rekordbox").fetchall()
+        lib_paths = {os.path.normcase(r["path"]) for r in db().execute("SELECT path FROM tracks WHERE missing=0")}
+    lib_names = {os.path.basename(p) for p in lib_paths}
+    folders = {}
+    in_lib = 0
+    for r in rows:
+        pk = r["path_key"]
+        inside = pk in lib_paths or os.path.basename(pk) in lib_names
+        in_lib += inside
+        shown = os.path.dirname(json.loads(r["data"]).get("path") or pk)
+        f = folders.setdefault(os.path.normcase(shown), {"path": shown, "count": 0, "inLibrary": 0})
+        f["count"] += 1
+        f["inLibrary"] += int(inside)
+    out = sorted(folders.values(), key=lambda f: (-f["count"], f["path"]))
+    for f in out:
+        f["exists"] = os.path.isdir(f["path"])
+    return {"stored": len(rows), "inLibrary": in_lib, "folders": out, "roots": _rb_roots(out)}
+
+
+def _rb_roots(folders):
+    """Agrupa las carpetas en las principales (las hijas de la carpeta común de cada disco)."""
+    by_drive = {}
+    for f in folders:
+        by_drive.setdefault(os.path.splitdrive(f["path"])[0].lower(), []).append(f)
+    groups = {}
+    for fs in by_drive.values():
+        try:
+            common = os.path.commonpath([f["path"] for f in fs])
+        except ValueError:
+            common = ""
+        for f in fs:
+            rel = os.path.relpath(f["path"], common) if common else f["path"]
+            first = rel.split(os.sep)[0]
+            root = common if first in (".", "") else os.path.join(common, first)
+            g = groups.setdefault(os.path.normcase(root), {"path": root, "count": 0, "inLibrary": 0})
+            g["count"] += f["count"]
+            g["inLibrary"] += f["inLibrary"]
+    out = sorted(groups.values(), key=lambda g: (-g["count"], g["path"]))
+    for g in out:
+        g["exists"] = os.path.isdir(g["path"])
+    return out
+
+
+# =============================================================================
+# Preferencias guardadas en la base (carpetas extra de música, marcas de importación)
+# =============================================================================
+def get_setting(key, default=None):
+    with _db_lock:
+        r = db().execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return json.loads(r["value"]) if r else default
+
+
+def set_setting(key, value):
+    with _db_lock:
+        db().execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", (key, json.dumps(value)))
+        db().commit()
+
+
+# =============================================================================
 # Decodificación
 # =============================================================================
 def decode_mono(path, sr=SR):
@@ -532,8 +702,14 @@ def _grid_score(env, env_t, period, phases, duration):
 
 def detect_grid(y, sr, duration):
     """BPM constante y fase del primer beat por búsqueda sobre la envolvente de ataques."""
-    import librosa
     env, env_t = _onset_env(y, sr)
+    bpm, phase = grid_from_env(env, env_t, sr, duration)
+    return bpm, phase, env, env_t
+
+
+def grid_from_env(env, env_t, sr, duration):
+    """La parte de detect_grid que decide con la envolvente ya calculada (sirve para medir)."""
+    import librosa
     tempo, _beats = librosa.beat.beat_track(onset_envelope=env, sr=sr, hop_length=ONSET_HOP, start_bpm=124)
     bpm0 = float(np.atleast_1d(tempo)[0]) or 120.0
     while bpm0 < 85:
@@ -566,7 +742,7 @@ def detect_grid(y, sr, duration):
     fine = np.arange(phase - 0.006, phase + 0.006, 0.001)
     sc = _grid_score(env, env_t, period, fine, duration)
     phase = float(fine[int(np.argmax(sc))]) % period
-    return bpm, phase, env, env_t
+    return bpm, phase
 
 
 def kick_onsets(y, sr):
@@ -593,7 +769,10 @@ def kick_alignment(onsets, bpm, offset):
 
 def fix_offbeat(bpm, phase, y, sr):
     """Si el grid quedó en el contratiempo (hi-hats, bajo sincopado), lo pasa al bombo."""
-    on = kick_onsets(y, sr)
+    return offbeat_from_onsets(bpm, phase, kick_onsets(y, sr))
+
+
+def offbeat_from_onsets(bpm, phase, on):
     period = 60.0 / bpm
     here = kick_alignment(on, bpm, phase)
     half = (phase + period / 2) % period
@@ -605,13 +784,16 @@ def fix_offbeat(bpm, phase, y, sr):
 
 def detect_downbeat(bpm, phase, low, sr, duration, rms_frames, rms_rate):
     """Elige cuál de los 4 beats del compás es el '1'."""
+    return downbeat_from_rms(bpm, phase, _frame_rms(low, ONSET_HOP), sr, duration, rms_frames, rms_rate)
+
+
+def downbeat_from_rms(bpm, phase, lr, sr, duration, rms_frames, rms_rate):
     period = 60.0 / bpm
     beats = phase + np.arange(0, int((duration - phase) / period) + 1) * period
     if len(beats) < 8:
         return phase
 
     # Evidencia 1: cambios de energía en graves (entradas de bajo/bombo y cambios de frase)
-    lr = _frame_rms(low, ONSET_HOP)
     lt = np.arange(len(lr)) * ONSET_HOP / sr
     flux = np.maximum(0, np.diff(lr, prepend=lr[:1]))
     at = np.interp(beats, lt, flux)
@@ -637,13 +819,20 @@ def detect_downbeat(bpm, phase, low, sr, duration, rms_frames, rms_rate):
 
 
 def detect_key(y, sr):
+    return key_from_chroma(key_chroma(y, sr))
+
+
+def key_chroma(y, sr):
     import librosa
     # Hasta 4 minutos desde el centro del tema: suficiente y más rápido
     max_len = sr * 240
     if len(y) > max_len:
         start = (len(y) - max_len) // 2
         y = y[start:start + max_len]
-    chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=2048)
+    return librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=2048)
+
+
+def key_from_chroma(chroma):
     vals = chroma.sum(axis=1)
     best = (-2, 0, False)
     for i in range(12):

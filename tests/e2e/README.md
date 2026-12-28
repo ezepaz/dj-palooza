@@ -24,4 +24,6 @@ Cada prueba guarda su perfil de Chrome en `profile-*` (no va a git).
 | `learn.js` | Mezcla a mano por MIDI → se aprende → el piloto la repite igual; tomar el control, PROBAR, olvidar. `node learn.js 4 solo-aprender` hace solo la primera parte. |
 | `diag.js` | Fase en dos mezclas seguidas (con el tempo volviendo a su lugar). |
 | `looptest.js` | Looper sin cortes, stems y modo bajo. |
+| `deck.js` | Decks como en cabina: CUE mantenido (mouse, tecla Z, WeGO3), CUE + PLAY, RELOOP, salto de 1 beat, medidor de fase, editor de grilla (se guarda y se deshace), recargar la biblioteca sin perder loop ni CUE. |
+| `library.js` | Biblioteca: lo guardado de rekordbox, género y estrellas, color, búsqueda, agregar y sacar una carpeta de rekordbox, exportar XML. Va última porque suma temas a la copia de prueba (y después los saca). |
 | `e2e.js`, `e2e2.js`, `early.js`, `diag-eco.js` | Diagnóstico y casos viejos (`correr.js --todas`). |

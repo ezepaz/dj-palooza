@@ -28,6 +28,19 @@ imprimir; tocar con el WeGO3 sin internet.
   colores ni estrellas. Una playlist: `DJ_Palooza_88_Temas` (86).
 - La biblioteca real (`library.db`, 88 temas en `~/Music/dj-palooza`) ya tiene importados grilla,
   tonalidad y hot cues de rekordbox en los 88, y la playlist.
+- **Captura completa (28/12):** tabla `rekordbox` en `library.db` (clave = ruta normalizada, `name_key` =
+  nombre de archivo; `data` = JSON con todo lo del tema, incluidos los atributos crudos del XML, todos
+  los `TEMPO` y todas las `POSITION_MARK`). Se llena al importar o al arrancar el servidor si hay
+  `export-recordbox.xml` en la carpeta de la app (una vez por versión del archivo: setting
+  `rekordboxXml`). Con el XML del 26/12: **638 temas guardados**, 32 de fábrica descartados, 88 ya en la
+  biblioteca. Al escanear temas nuevos (o con **AGREGAR** en la barra lateral, `POST
+  /api/library/folders`) heredan grilla (política «best»), tonalidad, cues y metadatos guardados
+  (`apply_stored`, una sola vez por tema). Probado en la copia: AGREGAR `Pen-Juampi` sumó 778 temas
+  (393 con datos de rekordbox, 144 copias evitadas por nombre+tamaño).
+- Metadatos en `user`: `album`, `genre`, `year`, `label`, `comment`, `rating` (0-5), `color` (#rrggbb),
+  `dateAdded`, `rbPlayCount`; nunca pisan lo que puso el usuario. `user.rekordbox` guarda lo importado
+  (para revertir) más `tempos` (BPM variable), `memory` (memory cues y loops) y `meta`.
+- Exportar XML devuelve todo eso (varios `TEMPO` si la grilla no se tocó desde la importación).
 - **No está en el XML** (se pierde al desinstalar si no hay respaldo): My Tags, historial, análisis de
   frases, formas de onda de rekordbox. Se le pidió al usuario el respaldo oficial
   (rekordbox → Archivo → Biblioteca → Copia de seguridad de la biblioteca).
@@ -43,13 +56,15 @@ rekordbox), stems de bajo y tablaturas (no existe en rekordbox).
 
 | Falta | Importa para tocar | Plan |
 |---|---|---|
-| Guardar todos los datos del XML (metadatos, varios tempos, temas fuera de la biblioteca) | sí, urgente | esta noche |
-| CUE estilo CDJ (mantener apretado para preescuchar) | sí | esta noche |
-| Editor de grilla en el deck (correr la grilla, «el 1 acá», BPM ×2/÷2) | sí | esta noche |
-| Medidor de fase entre decks | sí | esta noche |
-| Saltos con tamaño elegible, mover loop, reloop, loops de fracción de beat | sí | esta noche |
+| Guardar todos los datos del XML (metadatos, varios tempos, temas fuera de la biblioteca) | sí, urgente | **hecho** (28/12) |
+| CUE estilo CDJ (mantener apretado para preescuchar) | sí | **hecho** (28/12) |
+| Editor de grilla en el deck (correr la grilla, «el 1 acá», BPM ×2/÷2) | sí | **hecho** (28/12) |
+| Medidor de fase entre decks | sí | **hecho** (28/12) |
+| Saltos de 1 y 2 beats, mover loop (ya estaba), reloop | sí | **hecho** (28/12) |
+| Loops de menos de 1 beat | bajo | pendiente: probar antes que el looper sin cortes los aguante |
 | Preescucha en la biblioteca (sin cargar en un deck) | sí | esta noche |
-| Historial y cantidad de reproducciones; estrellas y color por tema | sí | esta noche |
+| Historial y cantidad de reproducciones | sí | esta noche |
+| Estrellas y color por tema | sí | **hecho** (28/12) |
 | Más efectos (delay, flanger, phaser, crush, roll) con dry/wet y tiempo en beats | medio | si da el tiempo |
 | Slip | medio | si da el tiempo |
 | BPM variable (grilla con varios tempos) | bajo para electrónica | datos guardados; motor pendiente |
@@ -89,9 +104,12 @@ el medio beat (`fix_offbeat`), el downbeat y la tonalidad.
 - [x] Pruebas en Chrome dentro del repo (`tests/e2e`), con controles explícitos en el piloto, servidor
       de prueba y corredor.
 - [x] `AGENTS.md`, `CLAUDE.md`, este archivo, skills.
-- [ ] rekordbox: guardar todo el XML en la base (también temas que todavía no están en la biblioteca),
-      metadatos en la biblioteca, aplicar solo al escanear temas nuevos.
-- [ ] CUE estilo CDJ, saltos/loops completos, medidor de fase, editor de grilla.
-- [ ] Biblioteca: preescucha, historial y reproducciones, estrellas y color.
+- [x] rekordbox: guardar todo el XML en la base (también temas que todavía no están en la biblioteca),
+      metadatos en la biblioteca, aplicar solo al escanear temas nuevos, carpetas con AGREGAR,
+      exportar con todo. Pruebas: `tests/test_rekordbox.py` (9) y `tests/e2e/library.js`.
+- [x] CUE estilo CDJ, saltos de 1/2 beats, RELOOP, medidor de fase, editor de grilla
+      (`tests/e2e/deck.js`). Arreglado de paso: recargar la biblioteca (pasa cada 10 s mientras se
+      analizan temas) cortaba el loop/EXTENDER y movía el punto de CUE de los decks (`refreshDeck`).
+- [ ] Biblioteca: preescucha, historial y reproducciones (estrellas y color: hecho).
 - [ ] Efectos nuevos y slip (si da el tiempo).
 - [ ] Medición del análisis contra rekordbox (informe con números).

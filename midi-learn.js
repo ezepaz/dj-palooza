@@ -97,6 +97,7 @@
         if (!t) return true;
         if (t.type === 'button') {
             if (isNoteOn || ((st & 0xF0) === 0xB0 && d2 > 0)) t.press();
+            else if (t.release) t.release(); // botones que se mantienen (CUE)
             return true;
         }
         if ((st & 0xF0) === 0x90 || (st & 0xF0) === 0x80) {

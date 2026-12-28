@@ -134,6 +134,8 @@ const only = process.argv[2] || 'all';
         const lenS = L.end - L.start;
         const rate = await ev(id => djEngine.deck(id).getRate(), id);
         await takeLog();
+        // La biblioteca se recarga sola mientras se analizan temas: no tiene que cortar el loop
+        await ev(() => setTimeout(() => window.djLibrary && djLibrary.reload(), 2500));
         await sleep(((L.end - loopInfo.pos) / rate + (lenS / rate) * 1.25 + 1) * 1000);
         const log = await takeLog();
         const pos = log.map(r => r[id].pos);

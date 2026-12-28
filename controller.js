@@ -258,6 +258,12 @@
         }
         if (!isNote) return null;
         if (d1 === 0x36 || d1 === 0x67) return `Jog ${id} (toque)`;
+        if (d1 === 0x0C) {
+            // CUE como en las bandejas: se mantiene apretado para preescuchar
+            if (on) { ensureEngine(); dk.cueDown(id); return `CUE ${id}`; }
+            dk.cueUp(id);
+            return `CUE ${id} (soltar)`;
+        }
         if (!on) return 'soltar';
         ensureEngine();
         const pad = [0x2E, 0x2F, 0x30, 0x31].indexOf(d1);
@@ -283,7 +289,6 @@
         switch (d1) {
             case 0x0B: dk.togglePlay(id); return `PLAY ${id}`;
             case 0x47: dk.togglePlay(id); return `PLAY ${id}`;
-            case 0x0C: dk.cuePress(id); return `CUE ${id}`;
             case 0x48: dk.seek(id, 0); return `Inicio del tema ${id}`;
             case 0x58: dk.setSync(id, !dk.D[id].sync); return `SYNC ${id}`;
             case 0x5C: dk.setSync(id, false); dk.cancelGlide(id); engine.deck(id).setPitch(0); return `Tempo original ${id}`;

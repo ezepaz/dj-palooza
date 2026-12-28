@@ -4,14 +4,20 @@ DJ PALOOZA — Integración opcional con rekordbox por XML.
 Usa solamente el formato XML que rekordbox exporta e importa de forma oficial
 (File > Export Collection in xml format). No lee la base interna de rekordbox.
 
-- Importar: BPM y beatgrid, tonalidad, hot cues y playlists hacia la biblioteca.
+- Importar: BPM y beatgrid, tonalidad, hot cues, metadatos (álbum, género, año, sello,
+  comentario, estrellas, color, fecha de alta, reproducciones) y playlists hacia la biblioteca.
   Los datos se guardan como correcciones del usuario y se pueden revertir.
+- Guardar todo: cada tema del XML queda en la tabla `rekordbox` (también los que todavía no
+  están en la biblioteca, y los cambios de tempo de los temas con BPM variable). Al agregar
+  después esas carpetas, los temas entran con su grilla, tonalidad, cues y metadatos.
+- Los archivos de fábrica de rekordbox/Pioneer (sampler, demos) no se usan.
 - Exportar: playlists/sets de dj-palooza a un XML que rekordbox puede importar
   (con beatgrid, tonalidad, hot cues y los compases IN/OUT como memory cues).
 """
 import json
 import os
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
@@ -70,6 +76,36 @@ def path_to_location(path):
 # =============================================================================
 # Importación
 # =============================================================================
+# Archivos de fábrica de rekordbox/Pioneer: no son del usuario y no se usan
+FACTORY_PARTS = ('/rekordbox/sampler/', '/pioneerdj/demo tracks/', '/pioneer dj/demo tracks/')
+XML_NAMES = ('export-recordbox.xml', 'export-rekordbox.xml', 'rekordbox.xml')
+
+
+def is_factory(path):
+    p = (path or '').replace('\\', '/').lower()
+    return any(part in p for part in FACTORY_PARTS)
+
+
+def _float(v):
+    try:
+        return float(v or 0)
+    except ValueError:
+        return 0.0
+
+
+def _mark(m):
+    """POSITION_MARK: Type 0 cue, 4 loop; Num 0-7 hot cue A-H, -1 memory cue."""
+    rgb = None
+    if m.get('Red') is not None:
+        try:
+            rgb = [int(m.get('Red')), int(m.get('Green') or 0), int(m.get('Blue') or 0)]
+        except ValueError:
+            rgb = None
+    end = m.get('End')
+    return {'type': int(m.get('Type', 0) or 0), 'num': int(m.get('Num', -1) or 0), 'start': _float(m.get('Start')),
+            'end': _float(end) if end not in (None, '') else None, 'name': m.get('Name') or '', 'rgb': rgb}
+
+
 def parse(xml_text):
     root = ET.fromstring(xml_text)
     if root.tag != 'DJ_PLAYLISTS':
@@ -85,12 +121,14 @@ def parse(xml_text):
             'name': el.get('Name') or '',
             'artist': el.get('Artist') or '',
             'path': location_to_path(el.get('Location')),
-            'bpm': float(el.get('AverageBpm') or 0) or None,
+            'bpm': _float(el.get('AverageBpm')) or None,
             'tonality': el.get('Tonality') or '',
-            'tempo': [{'start': float(t.get('Inizio', 0)), 'bpm': float(t.get('Bpm', 0)),
-                       'beat': int(t.get('Battito', 1) or 1)} for t in tempos],
-            'hotcues': [{'num': int(m.get('Num')), 'start': float(m.get('Start', 0)), 'name': m.get('Name') or ''}
+            'tempo': [{'start': _float(t.get('Inizio')), 'bpm': _float(t.get('Bpm')),
+                       'beat': int(t.get('Battito', 1) or 1), 'metro': t.get('Metro') or '4/4'} for t in tempos],
+            'hotcues': [{'num': int(m.get('Num')), 'start': _float(m.get('Start')), 'name': m.get('Name') or ''}
                         for m in marks if m.get('Num') not in (None, '-1') and m.get('Type', '0') == '0'],
+            'marks': [_mark(m) for m in marks],
+            'attrs': dict(el.attrib),
         }
     playlists = []
 
@@ -154,57 +192,210 @@ def _rekordbox_grid_is_better(lib_id, rb_bpm, rb_off):
     return theirs >= ours - 0.05
 
 
+def _stars(rating):
+    """Rating del XML (0, 51, 102, 153, 204, 255) a estrellas 0-5."""
+    try:
+        r = int(rating or 0)
+    except ValueError:
+        return 0
+    return max(0, min(5, int(round(r / 51)))) if r else 0
+
+
+def _colour(c):
+    m = re.fullmatch(r'0x([0-9A-Fa-f]{6})', (c or '').strip())
+    return '#' + m.group(1).lower() if m else ''
+
+
+def _entry(t):
+    """Todo lo que rekordbox sabe de un tema, listo para guardar (incluye los atributos crudos)."""
+    a = t.get('attrs') or {}
+
+    def num(k):
+        try:
+            return int(float(a.get(k) or 0)) or None
+        except ValueError:
+            return None
+    return {
+        'path': t['path'], 'rbId': t['rbId'], 'name': t['name'], 'artist': t['artist'],
+        'album': a.get('Album') or '', 'genre': a.get('Genre') or '', 'label': a.get('Label') or '',
+        'remixer': a.get('Remixer') or '', 'mix': a.get('Mix') or '', 'composer': a.get('Composer') or '',
+        'grouping': a.get('Grouping') or '', 'comments': a.get('Comments') or '',
+        'year': num('Year'), 'playCount': num('PlayCount') or 0, 'rating': _stars(a.get('Rating')),
+        'colour': _colour(a.get('Colour')), 'dateAdded': a.get('DateAdded') or '',
+        'bpm': t['bpm'], 'tonality': t['tonality'], 'camelot': to_camelot(t['tonality']),
+        'tempo': t['tempo'], 'marks': t.get('marks') or [], 'attrs': a,
+    }
+
+
+def _richness(e):
+    return len(e['tempo']) * 2 + len(e['marks']) + (1 if e['camelot'] else 0) + (1 if e['album'] or e['genre'] else 0)
+
+
+def capture(tracks):
+    """Guarda en la base todo lo del XML (sin los archivos de fábrica). Devuelve (temas, de fábrica)."""
+    best = {}
+    factory = 0
+    for t in tracks.values():
+        if not t['path']:
+            continue
+        if is_factory(t['path']):
+            factory += 1
+            continue
+        e = _entry(t)
+        k = os.path.normcase(e['path'])
+        # El mismo archivo dos veces (rekordbox distingue mayúsculas en la ruta): el más completo
+        if k not in best or _richness(e) > _richness(best[k]):
+            best[k] = e
+    entries = list(best.values())
+    library.rb_store(entries)
+    return entries, factory
+
+
+def _user(lib_id):
+    with library._db_lock:
+        row = library.db().execute("SELECT user FROM tracks WHERE id=?", (lib_id,)).fetchone()
+    return json.loads(row['user'] or '{}') if row else {}
+
+
+def meta_patch(e, user):
+    """Metadatos de rekordbox que el tema todavía no tiene (no pisa lo que editó el usuario)."""
+    want = {'album': e.get('album'), 'genre': e.get('genre'), 'year': e.get('year'), 'label': e.get('label'),
+            'comment': e.get('comments'), 'rating': e.get('rating'), 'color': e.get('colour'),
+            'dateAdded': e.get('dateAdded'), 'rbPlayCount': e.get('playCount')}
+    return {k: v for k, v in want.items() if v not in (None, '', 0) and user.get(k) in (None, '')}
+
+
+def _hex(rgb):
+    return '#%02x%02x%02x' % tuple(max(0, min(255, int(c))) for c in rgb)
+
+
+def apply_entry(lib_id, e, options, stats):
+    """Pasa a un tema de la biblioteca lo que rekordbox sabía de él (según options)."""
+    user = _user(lib_id)
+    rb_info = dict(user.get('rekordbox') or {})
+    patch = {}
+    tempo = e.get('tempo') or []
+    if options.get('grid', True) and (tempo or e.get('bpm')):
+        bpm = (tempo[0]['bpm'] if tempo else None) or e.get('bpm')
+        off = grid_offset(tempo, bpm)
+        use_rb = bool(bpm)
+        if use_rb and off is not None and options.get('gridPolicy', 'best') == 'best':
+            # Se queda con el grid que mejor coincide con los golpes de bombo del audio
+            use_rb = _rekordbox_grid_is_better(lib_id, bpm, off)
+        if use_rb:
+            patch['bpm'] = round(bpm, 2)
+            rb_info['bpm'] = round(bpm, 2)
+            if off is not None:
+                patch['gridOffset'] = off
+                rb_info['gridOffset'] = off
+            stats['grid'] = stats.get('grid', 0) + 1
+        elif bpm:
+            stats['gridKept'] = stats.get('gridKept', 0) + 1
+    if len(tempo) > 1:
+        rb_info['tempos'] = tempo  # BPM variable: queda guardado para cuando el motor lo use
+    if options.get('key', True):
+        cam = e.get('camelot') or to_camelot(e.get('tonality'))
+        if cam:
+            patch['camelot'] = cam
+            patch['key'] = _CAMELOT_TO_NAME.get(cam, e.get('tonality'))
+            rb_info['camelot'] = cam
+            stats['key'] = stats.get('key', 0) + 1
+    if options.get('meta', True):
+        meta = meta_patch(e, user)
+        if meta:
+            patch.update(meta)
+            rb_info['meta'] = dict(rb_info.get('meta') or {}, **meta)
+            stats['meta'] = stats.get('meta', 0) + 1
+    memory = [m for m in e.get('marks') or [] if m['num'] < 0 or m['type'] == 4]
+    if memory:
+        rb_info['memory'] = memory  # memory cues y loops guardados
+    if patch or rb_info != (user.get('rekordbox') or {}):
+        patch['rekordbox'] = rb_info
+        library.update_user(lib_id, patch)
+    hot = [m for m in e.get('marks') or [] if 0 <= m['num'] < 8 and m['type'] == 0]
+    if options.get('cues', True) and hot:
+        current = (library.get_track(lib_id) or {}).get('cues') or []
+        if not current or options.get('cuesOverwrite'):
+            cues = [{'slot': m['num'], 'time': m['start'], 'color': _hex(m['rgb']) if m.get('rgb') else UI_COLORS[m['num'] % 8],
+                     'label': m['name']} for m in hot]
+            library.set_cues(lib_id, cues)
+            stats['cues'] = stats.get('cues', 0) + len(cues)
+
+
+def apply_stored(ids):
+    """Temas recién agregados a la biblioteca: les pasa lo que rekordbox sabía de ellos."""
+    stats = {'applied': 0}
+    for lib_id in ids or []:
+        t = library.get_track(lib_id) or {}
+        e = library.rb_find(t.get('path'))
+        if not e or _user(lib_id).get('rekordbox'):
+            continue
+        apply_entry(lib_id, e, {'grid': True, 'key': True, 'cues': True, 'meta': True, 'gridPolicy': 'best'}, stats)
+        stats['applied'] += 1
+    return stats
+
+
+def find_xml():
+    env = os.environ.get('DJ_PALOOZA_REKORDBOX_XML')
+    if env:
+        return env if os.path.isfile(env) else None
+    for name in XML_NAMES:
+        p = os.path.join(library.BASE_DIR, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def capture_on_start():
+    """Si hay un XML de rekordbox nuevo en la carpeta de la app, guarda todo lo que trae y completa
+    los metadatos de los temas que ya están (sin tocar su grilla, tonalidad ni cues)."""
+    path = find_xml()
+    if not path:
+        return None
+    st = os.stat(path)
+    sig = f"{os.path.basename(path)}:{st.st_size}:{int(st.st_mtime)}"
+    if library.get_setting('rekordboxXml') == sig:
+        return None
+    with open(path, encoding='utf-8') as f:
+        tracks, _ = parse(f.read())
+    entries, factory = capture(tracks)
+    by_path, by_name = _match_index()
+    stats = {}
+    for e in entries:
+        p = os.path.normcase(e['path'])
+        lib_id = by_path.get(p) or by_name.get(os.path.basename(p))
+        if lib_id:
+            apply_entry(lib_id, e, {'grid': False, 'key': False, 'cues': False, 'meta': True}, stats)
+    info = {'file': os.path.basename(path), 'mtime': st.st_mtime, 'stored': len(entries), 'factory': factory,
+            'captured': time.time()}
+    library.set_setting('rekordboxXml', sig)
+    library.set_setting('rekordboxXmlInfo', info)
+    return dict(info, meta=stats.get('meta', 0))
+
+
 def import_xml(xml_text, options):
-    """options: grid, key, cues, cuesOverwrite, playlists (bools). Devuelve un informe."""
+    """options: grid, key, cues, cuesOverwrite, meta, playlists (bools). Devuelve un informe."""
     tracks, playlists = parse(xml_text)
+    entries, factory = capture(tracks)
     by_path, by_name = _match_index()
     matched = {}
     unmatched = []
-    stats = {'tracks': len(tracks), 'matched': 0, 'grid': 0, 'key': 0, 'cues': 0, 'playlists': 0}
-
+    stats = {'tracks': len(tracks), 'stored': len(entries), 'factory': factory, 'matched': 0, 'grid': 0, 'key': 0,
+             'cues': 0, 'meta': 0, 'playlists': 0}
+    rb_by_path = {os.path.normcase(e['path']): e for e in entries}
     for rb_id, t in tracks.items():
+        if not t['path'] or is_factory(t['path']):
+            continue
         p = os.path.normcase(t['path'])
         lib_id = by_path.get(p) or by_name.get(os.path.basename(p))
         if not lib_id:
             unmatched.append(t['name'] or os.path.basename(t['path']))
             continue
+        first = lib_id not in matched.values()
         matched[rb_id] = lib_id
-        stats['matched'] += 1
-        patch = {}
-        rb_info = {}
-        if options.get('grid', True) and (t['tempo'] or t['bpm']):
-            bpm = (t['tempo'][0]['bpm'] if t['tempo'] else None) or t['bpm']
-            off = grid_offset(t['tempo'], bpm)
-            use_rb = bool(bpm)
-            if use_rb and off is not None and options.get('gridPolicy', 'best') == 'best':
-                # Se queda con el grid que mejor coincide con los golpes de bombo del audio
-                use_rb = _rekordbox_grid_is_better(lib_id, bpm, off)
-            if use_rb:
-                patch['bpm'] = round(bpm, 2)
-                rb_info['bpm'] = round(bpm, 2)
-                if off is not None:
-                    patch['gridOffset'] = off
-                    rb_info['gridOffset'] = off
-                stats['grid'] += 1
-            elif bpm:
-                stats['gridKept'] = stats.get('gridKept', 0) + 1
-        if options.get('key', True):
-            cam = to_camelot(t['tonality'])
-            if cam:
-                patch['camelot'] = cam
-                patch['key'] = _CAMELOT_TO_NAME.get(cam, t['tonality'])
-                rb_info['camelot'] = cam
-                stats['key'] += 1
-        if patch:
-            patch['rekordbox'] = rb_info
-            library.update_user(lib_id, patch)
-        if options.get('cues', True) and t['hotcues']:
-            current = library.get_track(lib_id).get('cues') or []
-            if not current or options.get('cuesOverwrite'):
-                cues = [{'slot': c['num'], 'time': c['start'], 'color': UI_COLORS[c['num'] % 8], 'label': c['name']}
-                        for c in t['hotcues'] if 0 <= c['num'] < 8]
-                library.set_cues(lib_id, cues)
-                stats['cues'] += len(cues)
+        if first:  # el mismo archivo dos veces en el XML se aplica una sola vez (con el más completo)
+            stats['matched'] += 1
+            apply_entry(lib_id, rb_by_path.get(p) or _entry(t), options, stats)
 
     if options.get('playlists', True):
         existing = {p['name'] for p in library.list_playlists()}
@@ -242,10 +433,15 @@ def revert_import():
         if not rb:
             continue
         patch = {'rekordbox': None}
-        for k in ('bpm', 'gridOffset', 'camelot'):
-            if k in rb and user.get(k) == rb[k]:
+        # BPM y comienzo de la grilla van juntos: si el usuario tocó uno, queda su grilla entera
+        grid = [k for k in ('bpm', 'gridOffset') if k in rb]
+        if grid and all(user.get(k) == rb[k] for k in grid):
+            patch.update({k: None for k in grid})
+        for k, v in (rb.get('meta') or {}).items():
+            if user.get(k) == v:
                 patch[k] = None
         if 'camelot' in rb and user.get('camelot') == rb['camelot']:
+            patch['camelot'] = None
             patch['key'] = None
         library.update_user(t['id'], patch)
         n += 1
@@ -258,6 +454,33 @@ def revert_import():
 def _kind(ext):
     return {'mp3': 'MP3 File', 'm4a': 'M4A File', 'aac': 'M4A File', 'flac': 'FLAC File', 'wav': 'WAV File',
             'aiff': 'AIFF File', 'aif': 'AIFF File'}.get(ext.lower(), f'{ext.upper()} File')
+
+
+def _rgb(hex_color):
+    m = re.fullmatch(r'#?([0-9A-Fa-f]{6})', (hex_color or '').strip())
+    return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
+
+
+def _meta_attrs(t):
+    """Datos del tema (género, estrellas, color...) en atributos del XML de rekordbox."""
+    a = {}
+    for k, xk in (('album', 'Album'), ('genre', 'Genre'), ('label', 'Label'), ('comment', 'Comments'),
+                  ('dateAdded', 'DateAdded')):
+        if t.get(k):
+            a[xk] = t[k]
+    try:
+        if t.get('year'):
+            a['Year'] = int(t['year'])
+        if t.get('rating'):
+            a['Rating'] = max(0, min(5, int(t['rating']))) * 51
+        if t.get('rbPlayCount'):
+            a['PlayCount'] = int(t['rbPlayCount'])
+    except (TypeError, ValueError):
+        pass
+    rgb = _rgb(t.get('color'))
+    if rgb:
+        a['Colour'] = '0x%02X%02X%02X' % rgb
+    return a
 
 
 def export_xml(playlist_ids=None):
@@ -292,13 +515,32 @@ def export_xml(playlist_ids=None):
         }
         if os.path.isfile(t['path']):
             attrs['Size'] = os.path.getsize(t['path'])
+        attrs.update(_meta_attrs(t))
+        rb = _user(tid).get('rekordbox') or {}
         rows.append('    <TRACK ' + ' '.join(f'{k}={quoteattr(str(v))}' for k, v in attrs.items()) + '>')
-        if bpm and t.get('gridOffset') is not None:
+        tempos = rb.get('tempos') or []
+        same_grid = (tempos and rb.get('bpm') == bpm and t.get('gridOffset') is not None
+                     and abs(float(rb.get('gridOffset') or 0) - float(t['gridOffset'])) < 0.0005)
+        if same_grid:
+            # BPM variable de rekordbox (el grid no se tocó desde que se importó)
+            for tp in tempos:
+                rows.append(f'      <TEMPO Inizio="{tp["start"]:.3f}" Bpm="{tp["bpm"]:.2f}" '
+                            f'Metro={quoteattr(tp.get("metro") or "4/4")} Battito="{int(tp.get("beat") or 1)}"/>')
+        elif bpm and t.get('gridOffset') is not None:
             rows.append(f'      <TEMPO Inizio="{float(t["gridOffset"]):.3f}" Bpm="{bpm:.2f}" Metro="4/4" Battito="1"/>')
+        used = set()
         for c in t.get('cues') or []:
-            r, g, b = HOT_COLORS[c['slot'] % 8]
+            r, g, b = _rgb(c.get('color')) or HOT_COLORS[c['slot'] % 8]
+            used.add(c['slot'])
             rows.append(f'      <POSITION_MARK Name={quoteattr(c.get("label") or "")} Type="0" Start="{c["time"]:.3f}" '
                         f'Num="{c["slot"]}" Red="{r}" Green="{g}" Blue="{b}"/>')
+        # Memory cues y loops que trajo rekordbox
+        for m in rb.get('memory') or []:
+            slot = m['num'] if m['num'] >= 0 and m['num'] not in used else -1
+            end = f' End="{m["end"]:.3f}"' if m.get('type') == 4 and m.get('end') is not None else ''
+            rgb = ''.join(f' {k}="{int(v)}"' for k, v in zip(('Red', 'Green', 'Blue'), m.get('rgb') or ()))
+            rows.append(f'      <POSITION_MARK Name={quoteattr(m.get("name") or "")} Type="{int(m.get("type") or 0)}" '
+                        f'Start="{m["start"]:.3f}"{end} Num="{slot}"{rgb}/>')
         # Compases de entrada/salida como memory cues
         if bpm:
             bar = 240.0 / bpm

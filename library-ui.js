@@ -140,7 +140,7 @@
                 const libId = window.djDecks ? window.djDecks.libIdFor(s) : null;
                 const lib = libId ? state.byId.get(libId) : null;
                 return {
-                    key: s.id, pos: i + 1, lib, set: s,
+                    key: s.id, pos: i + 1, lib, set: s, ...metaOf(lib),
                     title: s.title, artist: s.artist,
                     bpm: lib && lib.bpm ? lib.bpm : parseFloat(s.bpm),
                     camelot: (lib && lib.camelot) || (camelotOf(s) || {}).txt || '',
@@ -156,11 +156,20 @@
             list = pl ? pl.trackIds.map(id => state.byId.get(id)).filter(Boolean) : [];
         }
         return list.map((t, i) => ({
-            key: v.type === 'playlist' ? `${t.id}#${i}` : t.id, pos: i + 1, lib: t, set: null,
+            key: v.type === 'playlist' ? `${t.id}#${i}` : t.id, pos: i + 1, lib: t, set: null, ...metaOf(t),
             title: t.title, artist: t.artist, bpm: t.bpm, camelot: t.camelot || '',
             energy: t.energy, layer: layerOf(t), duration: t.duration, ext: t.ext,
             analyzed: t.analyzed, playable: true
         }));
+    }
+
+    // Datos del tema que vienen de rekordbox o que pone el usuario (género, estrellas, color...)
+    function metaOf(t) {
+        if (!t) return {};
+        return {
+            genre: t.genre || '', album: t.album || '', year: t.year || '', label: t.label || '', comment: t.comment || '',
+            rating: t.rating || 0, color: t.color || '', plays: t.rbPlayCount || 0
+        };
     }
 
     function filteredRows() {
@@ -169,7 +178,7 @@
         const q = state.search.trim().toLowerCase();
         let rows = rowsForView().map(r => Object.assign(r, { compat: compat(r, ref) }));
         rows = rows.filter(r => {
-            if (q && !(`${r.title} ${r.artist} ${r.camelot} ${r.layer}`.toLowerCase().includes(q))) return false;
+            if (q && !(`${r.title} ${r.artist} ${r.camelot} ${r.layer} ${r.genre || ''} ${r.album || ''} ${r.label || ''} ${r.comment || ''} ${r.year || ''}`.toLowerCase().includes(q))) return false;
             if (f.compat && !(r.compat === 'good' || r.compat === 'ok')) return false;
             if (f.bpmMin && !(r.bpm >= parseFloat(f.bpmMin))) return false;
             if (f.bpmMax && !(r.bpm <= parseFloat(f.bpmMax))) return false;
@@ -214,12 +223,13 @@
                         <button type="button" class="mx-btn" id="lib-rb-export" title="Genera un XML que rekordbox puede importar (playlist o set abierto, o toda la colección)"><i class="fa-solid fa-file-export"></i> Exportar XML</button>
                         <button type="button" class="mx-btn" id="lib-rb-revert" title="Quitar los datos importados de rekordbox y volver al análisis de dj-palooza"><i class="fa-solid fa-rotate-left"></i> Revertir importación</button>
                         <input type="file" id="lib-rb-file" accept=".xml,text/xml" hidden>
+                        <div class="lib-rb-status" id="lib-rb-status"></div>
                     </div>
                 </div>
             </aside>
             <div class="lib-main">
                 <div class="lib-toolbar">
-                    <div class="lib-search"><i class="fa-solid fa-magnifying-glass"></i><input id="lib-search" type="text" placeholder="Buscar título, artista, tonalidad o tipo…"></div>
+                    <div class="lib-search"><i class="fa-solid fa-magnifying-glass"></i><input id="lib-search" type="text" placeholder="Buscar título, artista, género, álbum, sello, tono o tipo…"></div>
                     <button type="button" class="mx-btn" id="lib-f-compat" title="Solo temas compatibles (tono ±1 y tempo ±6 %) con el deck que está sonando"><i class="fa-solid fa-circle-nodes"></i> COMPATIBLES</button>
                     <label class="lib-f">BPM <input id="lib-f-bpm-min" type="number" min="40" max="220" placeholder="mín"> – <input id="lib-f-bpm-max" type="number" min="40" max="220" placeholder="máx"></label>
                     <label class="lib-f">E <select id="lib-f-energy"><option value="">todas</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
@@ -256,7 +266,7 @@
             status(v.type === 'playlist' ? 'Exportando la playlist abierta…' : 'Exportando toda la colección…');
         });
         $('#lib-rb-revert').addEventListener('click', async () => {
-            if (!confirm('¿Quitar BPM, grilla y tonalidad importados de rekordbox? (los hot cues y playlists quedan)')) return;
+            if (!confirm('¿Quitar BPM, grilla, tonalidad y datos importados de rekordbox? (los hot cues y playlists quedan; lo guardado del XML también)')) return;
             try {
                 const r = await api('api/rekordbox/revert', {});
                 await loadLibrary();
@@ -298,8 +308,54 @@
         renderSidebar();
         renderTable();
         renderAnalysisStatus();
+        renderDirs();
+        if (state.open && !state.rbLoaded) loadRbStatus();
+    }
+
+    // Carpetas de música: las agregadas desde acá se pueden sacar
+    function renderDirs() {
         const dirs = $('#lib-dirs');
-        if (dirs) dirs.textContent = state.musicDirs ? state.musicDirs.join(' · ') : '';
+        if (!dirs) return;
+        const extra = new Set((state.rb && state.rb.extraDirs) || []);
+        dirs.innerHTML = (state.musicDirs || []).map(d => `<span class="lib-dir" title="${esc(d)}">${esc(d.split(/[\\/]/).pop() || d)}${extra.has(d)
+            ? ` <button type="button" class="lib-dir-x" data-rmdir="${esc(d)}" title="Sacar esta carpeta de la biblioteca">×</button>` : ''}</span>`).join(' · ');
+        dirs.querySelectorAll('[data-rmdir]').forEach(b => b.addEventListener('click', () => changeFolders({ remove: [b.dataset.rmdir] })));
+    }
+
+    // Lo guardado de rekordbox (aunque se desinstale): cuántos temas y qué carpetas faltan agregar
+    async function loadRbStatus() {
+        state.rbLoaded = true;
+        try { state.rb = await api('api/rekordbox/status'); } catch (e) { state.rb = null; }
+        renderRbStatus();
+        renderDirs();
+    }
+
+    function renderRbStatus() {
+        const el = $('#lib-rb-status');
+        if (!el) return;
+        const rb = state.rb;
+        if (!rb || !rb.stored) {
+            el.innerHTML = rb ? '<div class="lib-rb-line">Sin datos de rekordbox guardados: importá su XML.</div>' : '';
+            return;
+        }
+        const missing = (rb.roots || []).filter(r => r.exists && r.count > r.inLibrary);
+        el.innerHTML = `<div class="lib-rb-line" title="${rb.xml ? esc(`De ${rb.xml.file}`) : ''}"><i class="fa-solid fa-box-archive"></i> Guardados <b>${rb.stored}</b> temas de rekordbox · <b>${rb.inLibrary}</b> en tu biblioteca</div>`
+            + missing.map(r => `<div class="lib-rb-root"><span title="${esc(r.path)}">${esc(r.path.split(/[\\/]/).pop())} · ${r.count - r.inLibrary} temas</span>
+                <button type="button" class="mx-btn" data-addroot="${esc(r.path)}" title="Agregar esta carpeta: los temas entran con la grilla, la tonalidad, los cues y los datos de rekordbox, y se analizan de a poco">AGREGAR</button></div>`).join('');
+        el.querySelectorAll('[data-addroot]').forEach(b => b.addEventListener('click', () => changeFolders({ add: [b.dataset.addroot] })));
+    }
+
+    async function changeFolders(body) {
+        try {
+            status(body.add ? 'Agregando la carpeta…' : 'Sacando la carpeta…');
+            const r = await api('api/library/folders', body);
+            await loadLibrary();
+            await loadRbStatus();
+            const rb = r.rekordbox || {};
+            status(body.add ? `${r.added} temas nuevos${rb.applied ? ` (${rb.applied} con grilla, tonalidad y cues de rekordbox)` : ''}${r.copies ? ` · ${r.copies} copias que ya estaban` : ''} · se analizan de a poco`
+                : `Carpeta sacada · ${r.total} temas en la biblioteca`, 'ok');
+            pollAnalysis();
+        } catch (e) { status(e.message, 'err'); }
     }
 
     function renderSidebar() {
@@ -398,10 +454,26 @@
 
     const COLS = [
         ['compat', '', 'Compatibilidad con el deck que suena'],
-        ['pos', '#'], ['title', 'Título'], ['artist', 'Artista'], ['bpm', 'BPM'], ['camelot', 'Tono'],
+        ['pos', '#'], ['title', 'Título'], ['artist', 'Artista'], ['genre', 'Género'], ['bpm', 'BPM'], ['camelot', 'Tono'],
         ['energy', 'E', 'Energía 1-5 (clic para cambiar)'], ['layer', 'Tipo', 'Textura / Cimiento / Puente (clic para cambiar)'],
+        ['rating', '★', 'Estrellas (clic en una estrella para ponerlas; en la misma, para sacarlas)'],
         ['duration', 'Dur.'], ['ext', 'Formato'], ['analyzed', '', 'Estado del análisis']
     ];
+
+    // Colores de tema (como etiquetas): el último es «sin color»
+    const TRACK_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#3b82f6', '#a855f7', '#ec4899', ''];
+
+    async function setMeta(libId, fields) {
+        try {
+            const t = await api(`api/track/${encodeURIComponent(libId)}`, Object.assign({ _reanalyzeBass: false }, fields));
+            const cur = state.byId.get(libId);
+            if (cur) {
+                Object.keys(fields).forEach(k => { if (k[0] !== '_') delete cur[k]; });
+                Object.assign(cur, Object.fromEntries(Object.entries(t).filter(([k]) => ['rating', 'color', 'genre', 'album', 'year', 'label', 'comment'].includes(k))));
+            }
+            renderTable();
+        } catch (e) { status(`No se pudo guardar: ${e.message}`, 'err'); }
+    }
 
     function renderTable() {
         const thead = $('#lib-thead'), tbody = $('#lib-tbody');
@@ -443,12 +515,14 @@
             return `<tr data-key="${esc(r.key)}" class="${cls}" draggable="true" ${v ? `title="Transición con problema: ${v === 'bpm' ? 'salto de BPM' : 'dos Cimientos seguidos'}"` : ''}>
                 <td class="c-compat"><span class="dot ${r.compat || ''}"></span></td>
                 <td class="c-pos">${r.pos}</td>
-                <td class="c-title">${decks.map(d => `<span class="deck-badge deck-${d.toLowerCase()}">${d}</span>`).join('')}${esc(r.title)}</td>
+                <td class="c-title">${r.lib ? `<span class="lib-color${r.color ? '' : ' none'}" data-color style="${r.color ? `background:${esc(r.color)}` : ''}" title="Color del tema (clic para cambiar)"></span>` : ''}${decks.map(d => `<span class="deck-badge deck-${d.toLowerCase()}">${d}</span>`).join('')}${esc(r.title)}</td>
                 <td class="c-artist">${esc(r.artist)}</td>
+                <td class="c-genre" title="${esc([r.genre, r.album, r.year, r.label, r.comment].filter(Boolean).join(' · '))}">${esc(r.genre)}</td>
                 <td class="c-bpm editable" data-edit="bpm" title="Shift+clic para corregir el BPM">${r.bpm ? (+r.bpm).toFixed(r.bpm % 1 ? 2 : 0) : ''}</td>
                 <td class="c-camelot editable" data-edit="camelot" title="Shift+clic para corregir la tonalidad"><span class="cam cam-${(camelotOf(r) || {}).l || ''}">${esc(r.camelot)}</span></td>
                 <td class="c-energy editable" data-edit="energy">${r.energy || ''}</td>
                 <td class="c-layer editable" data-edit="layer"><span class="layer layer-${(r.layer || '').toLowerCase()}">${esc(r.layer || '—')}</span></td>
+                <td class="c-rating">${r.lib ? [1, 2, 3, 4, 5].map(n => `<span class="star${n <= r.rating ? ' on' : ''}" data-star="${n}">★</span>`).join('') : ''}</td>
                 <td class="c-duration">${fmtDur(r.duration)}</td>
                 <td class="c-ext">${esc((r.ext || '').toUpperCase())}</td>
                 <td class="c-analyzed">${status}</td></tr>`;
@@ -456,6 +530,14 @@
 
         tbody.querySelectorAll('tr[data-key]').forEach(tr => {
             tr.addEventListener('click', e => {
+                const row = state.visible.find(x => x.key === tr.dataset.key);
+                const star = e.target.closest('[data-star]');
+                if (star && row && row.lib) { const n = +star.dataset.star; setMeta(row.lib.id, { rating: n === row.rating ? null : n }); return; }
+                if (e.target.closest('[data-color]') && row && row.lib) {
+                    const i = TRACK_COLORS.indexOf(row.color);
+                    setMeta(row.lib.id, { color: TRACK_COLORS[(i + 1) % TRACK_COLORS.length] });
+                    return;
+                }
                 const cell = e.target.closest('[data-edit]');
                 const manual = cell && (cell.dataset.edit === 'bpm' || cell.dataset.edit === 'camelot');
                 if (cell && manual && e.shiftKey) { editCell(tr.dataset.key, cell.dataset.edit); return; }
@@ -759,7 +841,9 @@
                 <label><input type="checkbox" data-o="key" checked> Tonalidad</label>
                 <label><input type="checkbox" data-o="cues" checked> Hot cues (solo en temas sin hot cues propios)</label>
                 <label><input type="checkbox" data-o="cuesOverwrite"> …y reemplazar los hot cues que ya tengo</label>
+                <label><input type="checkbox" data-o="meta" checked> Datos del tema: álbum, género, año, sello, comentario, estrellas, color (sin pisar los tuyos)</label>
                 <label><input type="checkbox" data-o="playlists" checked> Playlists (como "rekordbox / nombre")</label>
+                <p class="lib-modal-note">Además se guarda todo lo del XML (también los temas que todavía no están en tu biblioteca), para que no se pierda aunque desinstales rekordbox.</p>
                 <div class="lib-modal-actions">
                     <button type="button" class="mx-btn" data-x="cancel">Cancelar</button>
                     <button type="button" class="mx-btn lib-build" data-x="ok">Importar</button>
@@ -781,8 +865,9 @@
             await loadLibrary();
             await loadPlaylists();
             ['A', 'B'].forEach(id => window.djDecks && window.djDecks.D[id].libId && window.djDecks.invalidate(window.djDecks.D[id].libId));
-            let msg = `rekordbox: ${r.matched}/${r.tracks} temas enlazados · ${r.grid} grillas · ${r.key} tonalidades · ${r.cues} hot cues · ${r.playlists} playlists`;
-            if (r.unmatchedCount) msg += ` · ${r.unmatchedCount} sin archivo en la biblioteca`;
+            let msg = `rekordbox: ${r.matched} temas enlazados · ${r.grid} grillas · ${r.key} tonalidades · ${r.cues} hot cues · ${r.meta || 0} con datos · ${r.playlists} playlists · ${r.stored} guardados`;
+            if (r.unmatchedCount) msg += ` · ${r.unmatchedCount} todavía no están en la biblioteca`;
+            loadRbStatus();
             status(msg, r.unmatchedCount ? 'warn' : 'ok');
             if (r.unmatchedCount) console.info('Temas de rekordbox sin enlazar:', r.unmatched);
         } catch (e) { status(`No se pudo importar: ${e.message}`, 'err'); }
@@ -793,7 +878,8 @@
             status('Buscando temas…');
             const r = await api('api/library/scan', { analyze: true });
             await loadLibrary();
-            status(`${r.total} temas · ${r.added} nuevos · ${r.missing} faltantes`);
+            status(`${r.total} temas · ${r.added} nuevos · ${r.missing} faltantes${r.rekordbox && r.rekordbox.applied ? ` · ${r.rekordbox.applied} con datos de rekordbox` : ''}`);
+            loadRbStatus();
             pollAnalysis();
         } catch (e) { status(`No se pudo escanear: ${e.message}`, 'err'); }
     }
