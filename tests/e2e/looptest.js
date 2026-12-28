@@ -49,20 +49,43 @@ window.djLibrary = { get: id => window.__lib[id] };
     }, TID);
     console.log('info', JSON.stringify(info));
 
-    // Captura del master (canal izquierdo) con su cuadro de inicio
-    await ev(() => {
+    // Captura del master (canal izquierdo) desde el hilo del audio: cada pedazo con su cuadro exacto.
+    // (Un ScriptProcessor corre en el hilo de la página: si la página se demora, pierde pedazos y todo
+    // lo que sigue queda corrido; eso parecía un loop que no repetía.)
+    await ev(async () => {
         const ctx = djEngine.ctx;
-        const sp = ctx.createScriptProcessor(4096, 2, 2);
-        window.__cap = { on: false, blocks: [], start: null };
-        sp.onaudioprocess = e => {
-            if (!window.__cap.on) return;
-            const L = e.inputBuffer.getChannelData(0);
-            if (window.__cap.start === null) window.__cap.start = Math.round(e.playbackTime * ctx.sampleRate);
-            window.__cap.blocks.push(new Float32Array(L));
+        const code = `class CapPrueba extends AudioWorkletProcessor {
+            constructor() { super(); this.b = new Float32Array(4096); this.n = 0; this.f = 0; }
+            process(inputs) {
+                const ch = inputs[0] && inputs[0][0];
+                if (this.n === 0) this.f = currentFrame;
+                if (ch) this.b.set(ch, this.n); // sin canales es silencio: el pedazo ya está en 0
+                this.n += ch ? ch.length : 128;
+                if (this.n >= this.b.length) {
+                    this.port.postMessage({ f: this.f, d: this.b }, [this.b.buffer]);
+                    this.b = new Float32Array(4096); this.n = 0;
+                }
+                return true;
+            }
+        }
+        registerProcessor('cap-prueba', CapPrueba);`;
+        await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'application/javascript' })));
+        const node = new AudioWorkletNode(ctx, 'cap-prueba', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+        window.__cap = { on: false, blocks: [] };
+        node.port.onmessage = e => { if (window.__cap.on) window.__cap.blocks.push(e.data); };
+        djEngine.masterOut.connect(node);
+        node.connect(ctx.destination);
+        window.__capNode = node;
+        // Lo grabado, cada pedazo en su lugar; holes = cuadros que faltan (no debería faltar ninguno)
+        window.__capAudio = () => {
+            const B = window.__cap.blocks.slice().sort((a, b) => a.f - b.f);
+            if (!B.length) return { x: new Float32Array(0), s: 0, holes: 0 };
+            const s = B[0].f, last = B[B.length - 1];
+            const x = new Float32Array(last.f + last.d.length - s);
+            let holes = 0, prev = s;
+            B.forEach(b => { if (b.f > prev) holes += b.f - prev; x.set(b.d, b.f - s); prev = b.f + b.d.length; });
+            return { x, s, holes };
         };
-        djEngine.masterOut.connect(sp);
-        sp.connect(ctx.destination);
-        window.__sp = sp;
     });
 
     // Carga del archivo de stems
@@ -80,7 +103,7 @@ window.djLibrary = { get: id => window.__lib[id] };
         el.currentTime = t0;
         await el.play();
         await new Promise(r => setTimeout(r, 2500));
-        window.__cap.blocks = []; window.__cap.start = null; window.__cap.on = true;
+        window.__cap.blocks = []; window.__cap.on = true;
         const log = [];
         djDecks.loopBars('A', 1);
         const L = djDecks.D.A.loop;
@@ -100,9 +123,8 @@ window.djLibrary = { get: id => window.__lib[id] };
 
     const analyze = (fromF = 0) => ev(fromF => {
         const sr = djEngine.sampleRate;
-        const n = window.__cap.blocks.reduce((a, b) => a + b.length, 0);
-        const x = new Float32Array(n);
-        let o = 0; window.__cap.blocks.forEach(b => { x.set(b, o); o += b.length; });
+        const { x, s, holes } = window.__capAudio();
+        const n = x.length;
         // Huecos: ventanas de 3 ms casi en silencio entre ventanas con señal
         const W = Math.round(sr * 0.003);
         const rms = [];
@@ -110,12 +132,12 @@ window.djLibrary = { get: id => window.__lib[id] };
         const gaps = [];
         for (let i = 3; i < rms.length - 3; i++) {
             const ctx = Math.max(rms[i - 3], rms[i + 3]);
-            if (ctx > 0.02 && rms[i] < ctx * 0.06 && window.__cap.start + i * W >= fromF) gaps.push(((window.__cap.start + i * W) / sr).toFixed(3));
+            if (ctx > 0.02 && rms[i] < ctx * 0.06 && s + i * W >= fromF) gaps.push(((s + i * W) / sr).toFixed(3));
         }
         // Saltos bruscos de muestra (clicks)
         let maxJump = 0, jumps = 0;
         for (let i = 1; i < n; i++) { const d = Math.abs(x[i] - x[i - 1]); if (d > maxJump) maxJump = d; if (d > 0.35) jumps++; }
-        return { seconds: (n / sr).toFixed(2), start: window.__cap.start, gaps: gaps.slice(0, 20), nGaps: gaps.length, maxJump: maxJump.toFixed(3), jumps };
+        return { seconds: (n / sr).toFixed(2), start: s, holes, gaps: gaps.slice(0, 20), nGaps: gaps.length, maxJump: maxJump.toFixed(3), jumps };
     }, fromF);
     const a1 = await analyze();
     console.log('analisis1', JSON.stringify(a1));
@@ -126,12 +148,9 @@ window.djLibrary = { get: id => window.__lib[id] };
     // Repetición exacta entre vueltas: correlación de una vuelta con la siguiente
     const rep = await ev((log, exitF) => {
         if (!log.length) return null;
-        const sr = djEngine.sampleRate;
-        const n = window.__cap.blocks.reduce((a, b) => a + b.length, 0);
-        const x = new Float32Array(n);
-        let o = 0; window.__cap.blocks.forEach(b => { x.set(b, o); o += b.length; });
+        const { x, s } = window.__capAudio();
+        const n = x.length;
         const { at, len } = log[0];
-        const s = window.__cap.start;
         const out = [];
         for (let k = 0; k <= 3; k++) {
             const a0 = at + k * len - s + 400, b0 = a0 + len; // saltear el fundido
@@ -151,7 +170,7 @@ window.djLibrary = { get: id => window.__lib[id] };
         const el = document.getElementById('local-player-a');
         djDecks.seek('A', t0);
         await new Promise(r => setTimeout(r, 600));
-        window.__cap.blocks = []; window.__cap.start = null; window.__cap.on = true;
+        window.__cap.blocks = []; window.__cap.on = true;
         djDecks.setLoop('A', djDecks.snapBeat('A', t0, 'floor'), djDecks.snapBeat('A', t0, 'floor') + 240 / djDecks.deckGrid('A').bpm, 1);
         const log = [];
         const t1 = performance.now();
@@ -171,6 +190,8 @@ window.djLibrary = { get: id => window.__lib[id] };
     console.log('analisis2', JSON.stringify(a2));
     check('loop justo después de un salto: el looper entra', r2.log.length >= 1, r2.log.length);
     check('...y desde ahí, sin huecos en el audio', a2.nGaps === 0, a2.gaps.slice(0, 5));
+    // Si esto falla, la que falló es la medición (no el looper)
+    check('la grabación de la prueba no perdió pedazos', a1.holes === 0 && a2.holes === 0, { escenario1: a1.holes, escenario2: a2.holes });
 
     // Modo bajo / solo bajo: energía por bandas del master
     const bands = await ev(async () => {

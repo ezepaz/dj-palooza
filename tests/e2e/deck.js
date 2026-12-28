@@ -163,11 +163,12 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     await sleep(3000);
     const ph1 = await ev(() => ({ p: djDecks.phaseInfo(), txt: document.getElementById('dk-phase-val').textContent }));
     check('fase con SYNC: el medidor marca casi 0', ph1.p && ph1.p.playing && Math.abs(ph1.p.ms) < 12 && /ms/.test(ph1.txt), ph1);
-    await ev(() => { djDecks.setSync('B', false); djDecks.seek('B', djDecks.pos('B') + 0.04 * djEngine.deck('B').getRate(), { compensate: true }); });
+    await ev(() => { djDecks.setSync('B', false); djDecks.seek('B', djDecks.pos('B') + 0.07 * djEngine.deck('B').getRate(), { compensate: true }); });
     await sleep(900);
     const ph2 = await ev(() => ({ p: djDecks.phaseInfo(), txt: document.getElementById('dk-phase-val').textContent }));
-    // (el salto real depende de la demora del navegador: se pide que el medidor muestre a B claramente adelante)
-    check('B adelantado ~40 ms: el medidor lo muestra', ph2.p && ph2.p.ms > 20 && ph2.p.ms < 80 && /\+/.test(ph2.txt), ph2);
+    // El salto real depende de la demora del navegador (con la compu cargada cae 20 ms o más antes o
+    // después): se pide que el medidor muestre a B claramente adelante, no un número exacto.
+    check('B adelantado ~70 ms: el medidor lo muestra adelante', ph2.p && ph2.p.ms > 25 && ph2.p.ms < 140 && /\+/.test(ph2.txt), ph2);
     await ev(() => { djDecks.togglePlay('B'); djDecks.togglePlay('A'); });
     await sleep(200);
 

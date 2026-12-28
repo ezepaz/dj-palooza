@@ -167,5 +167,10 @@ temas con el medio beat bien:
 - [x] `tests/e2e/looptest.js` con controles (antes solo mostraba números). El de MODO BAJO compara
       contra lo que suena en SOLO BAJO, sobre el mismo compás en loop: el bombo comparte los graves y
       la baja depende del tema (en el del setlist, unos 3 dB).
+- [x] Fallas intermitentes en `looptest` y `deck` (28/12, después de reiniciar el servidor del usuario):
+      eran de la medición. La grabación de `looptest` era un ScriptProcessor: con la página trabada a
+      propósito daba vueltas «distintas» (0,89) con el looper perfecto; ahora graba con un AudioWorklet
+      (1,00000 igual de trabada). `deck` pedía que un `seek` de 40 ms cayera a más de 20 ms; ahora se
+      adelanta 70 ms y se pide que el medidor lo muestre claramente adelante.
 - [ ] Pendiente: slip para hot cues, loops de menos de 1 beat, BPM variable en el motor, MP3 con
       encabezado LAME (ver «Datos de rekordbox»).
