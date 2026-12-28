@@ -87,6 +87,35 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
             await ev(() => djLibrary.all().length));
     } else console.log('(no hay carpetas de rekordbox para agregar: no se prueba)');
 
+    // ---------------- preescucha: por los auriculares; con salida estéreo, solo con los decks parados
+    await waitFor(() => document.getElementById('local-player-a').readyState >= 1 && document.getElementById('local-player-b').readyState >= 1, 20000);
+    await ev(() => { djApp.ensureAudioEngine(); djEngine.setOutputMode('stereo'); });
+    await ev(k => document.querySelector(`#lib-tbody tr[data-key="${k}"] [data-pv]`).click(), first);
+    const pvOn = await waitFor(() => { const a = document.getElementById('lib-preview'); return djLibrary.previewing() && !a.paused && a.currentTime > 1; }, 8000);
+    const pvAt = await ev(() => { const a = document.getElementById('lib-preview'); return { t: a.currentTime, d: a.duration }; });
+    check('▶ de la fila preescucha el tema (desde la parte del medio)', pvOn && pvAt.t > pvAt.d * 0.25, pvAt);
+    await ev(() => djDecks.togglePlay(djApp.state().activeDeck));
+    check('salida estéreo: si arranca un deck, la preescucha se corta', await waitFor(() => !djLibrary.previewing(), 3000));
+    await ev(k => document.querySelector(`#lib-tbody tr[data-key="${k}"] [data-pv]`).click(), first);
+    await sleep(400);
+    check('salida estéreo con un deck sonando: no deja preescuchar', !(await ev(() => djLibrary.previewing())));
+    await ev(() => djEngine.setOutputMode('split'));
+    await ev(k => document.querySelector(`#lib-tbody tr[data-key="${k}"] [data-pv]`).click(), first);
+    const pvCue = await waitFor(() => djLibrary.previewing() && !document.getElementById('lib-preview').paused, 8000);
+    check('salida split: preescucha por los auriculares aunque suene un deck', pvCue && (await ev(() => djEngine.previewRoute())) === 'cue');
+    await ev(() => { djLibrary.stopPreview(); djDecks.togglePlay(djApp.state().activeDeck); djEngine.setOutputMode('stereo'); });
+
+    // ---------------- historial: vista y veces que sonó
+    const played = await ev(async k => (await (await fetch('api/history', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trackId: k, deck: 'A', seconds: 31 }) })).json()), first);
+    await ev(([k, r]) => djLibrary.notePlayed(k, r), [first, played]);
+    check('registrar una reproducción suma una vez', played.plays >= 1 && (await ev(k => djLibrary.get(k).plays, first)) === played.plays, played);
+    await ev(() => document.querySelector('.lib-side-item[data-type="history"]').click());
+    const hist = await waitFor(k => { const tr = document.querySelector('#lib-tbody tr[data-key]'); return tr && tr.dataset.key.startsWith(k + '#h'); }, 5000, first);
+    check('el Historial muestra lo último que sonó arriba', hist);
+    const playsCell = await ev(() => document.querySelector('#lib-tbody tr[data-key] .c-plays').textContent.trim());
+    check('columna Rep. con las veces que sonó', +playsCell >= 1, playsCell);
+    await ev(() => document.querySelector('.lib-side-item[data-type="collection"]').click());
+
     // ---------------- exportar: el XML sale con los datos
     const xml = await ev(async () => (await fetch('api/rekordbox/export')).text());
     const nTracks = (xml.match(/<TRACK TrackID=/g) || []).length;

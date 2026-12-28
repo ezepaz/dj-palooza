@@ -62,8 +62,8 @@ rekordbox), stems de bajo y tablaturas (no existe en rekordbox).
 | Medidor de fase entre decks | sí | **hecho** (28/12) |
 | Saltos de 1 y 2 beats, mover loop (ya estaba), reloop | sí | **hecho** (28/12) |
 | Loops de menos de 1 beat | bajo | pendiente: probar antes que el looper sin cortes los aguante |
-| Preescucha en la biblioteca (sin cargar en un deck) | sí | esta noche |
-| Historial y cantidad de reproducciones | sí | esta noche |
+| Preescucha en la biblioteca (sin cargar en un deck) | sí | **hecho** (28/12): por auriculares; con salida estéreo solo con los decks parados |
+| Historial y cantidad de reproducciones | sí | **hecho** (28/12): tabla `history`, 30 s en el master = 1 vez |
 | Estrellas y color por tema | sí | **hecho** (28/12) |
 | Más efectos (delay, flanger, phaser, crush, roll) con dry/wet y tiempo en beats | medio | si da el tiempo |
 | Slip | medio | si da el tiempo |
@@ -110,6 +110,6 @@ el medio beat (`fix_offbeat`), el downbeat y la tonalidad.
 - [x] CUE estilo CDJ, saltos de 1/2 beats, RELOOP, medidor de fase, editor de grilla
       (`tests/e2e/deck.js`). Arreglado de paso: recargar la biblioteca (pasa cada 10 s mientras se
       analizan temas) cortaba el loop/EXTENDER y movía el punto de CUE de los decks (`refreshDeck`).
-- [ ] Biblioteca: preescucha, historial y reproducciones (estrellas y color: hecho).
+- [x] Biblioteca: preescucha, historial y reproducciones, estrellas y color.
 - [ ] Efectos nuevos y slip (si da el tiempo).
 - [ ] Medición del análisis contra rekordbox (informe con números).

@@ -1192,6 +1192,21 @@ body.vj-mode-active .lib-view { display: none !important; }
 /* Género, estrellas y color del tema */
 .lib-table .c-genre { max-width: 130px; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 0.72rem; }
 .lib-table .c-rating { letter-spacing: -1px; }
+/* Preescucha */
+.lib-pv-box { display: flex; align-items: center; gap: 6px; padding: 2px 8px 2px 2px; border: 1px solid var(--mx-line); border-radius: 6px; min-width: 230px; max-width: 320px; }
+.lib-pv-box.on { border-color: rgba(250, 204, 21, 0.55); }
+.lib-pv-box.on #lib-pv-btn { background: #facc15; border-color: #facc15; color: #000; }
+.lib-pv-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+#lib-pv-title { font-size: 0.62rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-pv-box.on #lib-pv-title { color: var(--text-primary); }
+.lib-pv-bar { height: 5px; background: rgba(255, 255, 255, 0.08); border-radius: 3px; cursor: pointer; overflow: hidden; }
+.lib-pv-bar i { display: block; height: 100%; width: 0; background: #facc15; }
+.lib-pv-time { font: 0.6rem 'JetBrains Mono', monospace; color: var(--text-muted); white-space: nowrap; }
+.lib-pv-row { background: none; border: none; color: rgba(255, 255, 255, 0.25); cursor: pointer; padding: 0 6px 0 0; font-size: 0.62rem; visibility: hidden; }
+.lib-table tr:hover .lib-pv-row, .lib-pv-row.on { visibility: visible; }
+.lib-pv-row:hover { color: #facc15; }
+.lib-pv-row.on { color: #facc15; }
+.lib-table .c-plays { color: var(--text-muted); font-size: 0.72rem; text-align: right; }
 .lib-table .c-rating .star { cursor: pointer; color: rgba(255, 255, 255, 0.14); font-size: 0.8rem; padding: 0 1px; }
 .lib-table .c-rating .star.on { color: #fbbf24; }
 .lib-table tr:hover .c-rating .star:not(.on) { color: rgba(255, 255, 255, 0.3); }

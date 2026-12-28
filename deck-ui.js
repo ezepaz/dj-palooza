@@ -172,6 +172,23 @@
             loadAnalysis(d);
         }
         d.cuePoint = track ? barTimeFor(track, parseInt(track.entryBar) || 1, id) : 0;
+        d.playMs = 0;
+        d.playLogged = false;
+    }
+
+    // Historial: el tema sonó en el master al menos 30 s (una vez por carga)
+    const PLAY_LOG_MS = 30000;
+    function playLogTick(id, dt) {
+        const d = D[id];
+        if (d.playLogged || !d.libId || !isPlaying(id) || d.cueHold || deckGain(id) < 0.3) return;
+        d.playMs = (d.playMs || 0) + dt;
+        if (d.playMs < PLAY_LOG_MS) return;
+        d.playLogged = true;
+        const libId = d.libId;
+        fetch('api/history', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trackId: libId, deck: id, seconds: Math.round(d.playMs / 1000) }) })
+            .then(r => (r.ok ? r.json() : null))
+            .then(r => { if (r && window.djLibrary && window.djLibrary.notePlayed) window.djLibrary.notePlayed(libId, r); })
+            .catch(() => { });
     }
 
     // La biblioteca se recargó (por ejemplo, cada tanto mientras se analizan temas): si el deck
@@ -1361,13 +1378,17 @@
     // La lógica (loops, SYNC, looper) va con un temporizador: sigue andando con la ventana
     // minimizada o tapada (el navegador no frena las páginas que están sonando). El dibujo
     // va con los cuadros de pantalla.
+    let lastLogic = 0;
     function logicTick() {
         const now = performance.now();
+        const dt = lastLogic ? clamp(now - lastLogic, 0, 250) : 0;
+        lastLogic = now;
         ['A', 'B'].forEach(id => {
             const d = D[id];
             if (!d.el) return;
             looperTick(d);
             followTick(id);
+            playLogTick(id, dt);
             playingSince[id] = isPlaying(id) ? (playingSince[id] || now) : 0;
         });
 

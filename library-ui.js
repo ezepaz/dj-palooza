@@ -10,11 +10,12 @@
 
     const state = {
         tracks: [], byId: new Map(), playlists: [],
-        view: { type: 'collection' },       // collection | setlist | playlist(id)
+        view: { type: 'collection' },       // collection | setlist | history | playlist(id)
         search: '', sortKey: null, sortDir: 1,
         filters: { compat: false, bpmMin: '', bpmMax: '', energy: '', layer: '' },
         selected: new Set(), lastClicked: null,
-        analysis: null, open: false, lastResult: null
+        analysis: null, open: false, lastResult: null,
+        history: [], historyLoaded: false
     };
     const LAYERS = ['', 'Textura', 'Cimiento', 'Puente'];
     // Camelot -> nombre de tonalidad (para correcciones manuales)
@@ -132,8 +133,25 @@
     // -------------------------------------------------------------------------
     // Filas según la vista
     // -------------------------------------------------------------------------
+    const fmtWhen = ts => {
+        const d = new Date(ts * 1000), now = new Date();
+        const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        return d.toDateString() === now.toDateString() ? hm : `${d.getDate()}/${d.getMonth() + 1} ${hm}`;
+    };
+
     function rowsForView() {
         const v = state.view;
+        if (v.type === 'history') {
+            return state.history.map((h, i) => {
+                const t = state.byId.get(h.trackId);
+                return {
+                    key: `${h.trackId}#h${i}`, pos: fmtWhen(h.playedAt), lib: t || null, set: null, ...metaOf(t),
+                    title: t ? t.title : (h.title || h.trackId), artist: t ? t.artist : (h.artist || ''),
+                    bpm: t && t.bpm, camelot: (t && t.camelot) || '', energy: t && t.energy, layer: t ? layerOf(t) : '',
+                    duration: t && t.duration, ext: t && t.ext, analyzed: t && t.analyzed, playable: !!t
+                };
+            });
+        }
         if (v.type === 'setlist') {
             const sl = app().getSetlist ? app().getSetlist() : [];
             return sl.map((s, i) => {
@@ -168,7 +186,8 @@
         if (!t) return {};
         return {
             genre: t.genre || '', album: t.album || '', year: t.year || '', label: t.label || '', comment: t.comment || '',
-            rating: t.rating || 0, color: t.color || '', plays: t.rbPlayCount || 0
+            rating: t.rating || 0, color: t.color || '',
+            plays: (t.plays || 0) + (t.rbPlayCount || 0), ownPlays: t.plays || 0, rbPlays: t.rbPlayCount || 0, lastPlayed: t.lastPlayed || null
         };
     }
 
@@ -230,6 +249,12 @@
             <div class="lib-main">
                 <div class="lib-toolbar">
                     <div class="lib-search"><i class="fa-solid fa-magnifying-glass"></i><input id="lib-search" type="text" placeholder="Buscar título, artista, género, álbum, sello, tono o tipo…"></div>
+                    <div class="lib-pv-box" id="lib-pv-box" title="Preescucha: va por los auriculares (salida split o placa de 4 canales). Con salida estéreo, solo con los decks parados">
+                        <button type="button" class="mx-btn" id="lib-pv-btn" title="Preescuchar el tema elegido (o el ▶ de cada fila)"><i class="fa-solid fa-headphones"></i></button>
+                        <div class="lib-pv-info"><span id="lib-pv-title">Preescucha</span><div class="lib-pv-bar" id="lib-pv-bar"><i id="lib-pv-pos"></i></div></div>
+                        <span class="lib-pv-time" id="lib-pv-time"></span>
+                        <audio id="lib-preview" preload="auto"></audio>
+                    </div>
                     <button type="button" class="mx-btn" id="lib-f-compat" title="Solo temas compatibles (tono ±1 y tempo ±6 %) con el deck que está sonando"><i class="fa-solid fa-circle-nodes"></i> COMPATIBLES</button>
                     <label class="lib-f">BPM <input id="lib-f-bpm-min" type="number" min="40" max="220" placeholder="mín"> – <input id="lib-f-bpm-max" type="number" min="40" max="220" placeholder="máx"></label>
                     <label class="lib-f">E <select id="lib-f-energy"><option value="">todas</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
@@ -249,6 +274,19 @@
         [['#lib-f-bpm-min', 'bpmMin'], ['#lib-f-bpm-max', 'bpmMax'], ['#lib-f-energy', 'energy'], ['#lib-f-layer', 'layer']].forEach(([sel, k]) =>
             $(sel).addEventListener('input', e => { state.filters[k] = e.target.value; renderTable(); }));
         $('#lib-close').addEventListener('click', () => setOpen(false));
+        $('#lib-pv-btn').addEventListener('click', () => {
+            if (preview.id && !$('#lib-preview').paused) { stopPreview(); return; }
+            const key = state.lastClicked || Array.from(state.selected)[0];
+            const row = (state.visible || []).find(r => r.key === key);
+            if (row && row.lib) startPreview(row.lib.id); else status('Elegí un tema para preescuchar', 'warn');
+        });
+        $('#lib-pv-bar').addEventListener('pointerdown', e => {
+            const el = $('#lib-preview');
+            if (!preview.id || !el.duration) return;
+            const r = e.currentTarget.getBoundingClientRect();
+            el.currentTime = clampPv((e.clientX - r.left) / r.width) * el.duration;
+        });
+        setInterval(previewTick, 250);
         $('#lib-scan').addEventListener('click', rescan);
         $('#lib-analyze-all').addEventListener('click', async () => {
             try { state.analysis = await api('api/analyze', {}); renderAnalysisStatus(); pollAnalysis(); }
@@ -300,11 +338,21 @@
         const t = document.getElementById('btn-library-toggle');
         if (t) t.classList.toggle('active', open);
         if (open) { render(); setTimeout(() => $('#lib-search') && $('#lib-search').focus(), 50); }
+        else if (preview.id) stopPreview();
         else if (document.activeElement && document.activeElement.id === 'lib-search') document.activeElement.blur(); // vuelven los atajos
         window.dispatchEvent(new Event('resize'));
     }
 
+    async function loadHistory() {
+        try {
+            state.history = (await api('api/history')).history || [];
+            state.historyLoaded = true;
+        } catch (e) { state.history = []; }
+        if (state.open) render();
+    }
+
     function render() {
+        if (state.view.type === 'history' && !state.historyLoaded) { state.historyLoaded = true; loadHistory(); }
         renderSidebar();
         renderTable();
         renderAnalysisStatus();
@@ -372,6 +420,7 @@
         el.innerHTML =
             item('collection', '', 'fa-music', 'Colección', state.tracks.length) +
             item('setlist', '', 'fa-list-ol', 'Setlist del show', sl.length) +
+            item('history', '', 'fa-clock-rotate-left', 'Historial', state.historyLoaded ? state.history.length : '') +
             `<div class="lib-side-head">PLAYLISTS <button type="button" class="mx-btn" data-new="playlist" title="Nueva playlist">+</button></div>` +
             (pls.map(p => item('playlist', p.id, 'fa-list', p.name, p.trackIds.length)).join('') || '<div class="lib-side-empty">Sin playlists</div>') +
             `<div class="lib-side-head">SETS ARMADOS <button type="button" class="mx-btn" data-new="set" title="Nuevo set">+</button></div>` +
@@ -457,6 +506,7 @@
         ['pos', '#'], ['title', 'Título'], ['artist', 'Artista'], ['genre', 'Género'], ['bpm', 'BPM'], ['camelot', 'Tono'],
         ['energy', 'E', 'Energía 1-5 (clic para cambiar)'], ['layer', 'Tipo', 'Textura / Cimiento / Puente (clic para cambiar)'],
         ['rating', '★', 'Estrellas (clic en una estrella para ponerlas; en la misma, para sacarlas)'],
+        ['plays', 'Rep.', 'Veces que sonó (en dj-palooza, más las que traía rekordbox)'],
         ['duration', 'Dur.'], ['ext', 'Formato'], ['analyzed', '', 'Estado del análisis']
     ];
 
@@ -515,7 +565,7 @@
             return `<tr data-key="${esc(r.key)}" class="${cls}" draggable="true" ${v ? `title="Transición con problema: ${v === 'bpm' ? 'salto de BPM' : 'dos Cimientos seguidos'}"` : ''}>
                 <td class="c-compat"><span class="dot ${r.compat || ''}"></span></td>
                 <td class="c-pos">${r.pos}</td>
-                <td class="c-title">${r.lib ? `<span class="lib-color${r.color ? '' : ' none'}" data-color style="${r.color ? `background:${esc(r.color)}` : ''}" title="Color del tema (clic para cambiar)"></span>` : ''}${decks.map(d => `<span class="deck-badge deck-${d.toLowerCase()}">${d}</span>`).join('')}${esc(r.title)}</td>
+                <td class="c-title">${r.lib ? `<button type="button" class="lib-pv-row${preview.id === r.lib.id ? ' on' : ''}" data-pv title="Preescuchar (auriculares)"><i class="fa-solid fa-${preview.id === r.lib.id ? 'stop' : 'play'}"></i></button>` : ''}${r.lib ? `<span class="lib-color${r.color ? '' : ' none'}" data-color style="${r.color ? `background:${esc(r.color)}` : ''}" title="Color del tema (clic para cambiar)"></span>` : ''}${decks.map(d => `<span class="deck-badge deck-${d.toLowerCase()}">${d}</span>`).join('')}${esc(r.title)}</td>
                 <td class="c-artist">${esc(r.artist)}</td>
                 <td class="c-genre" title="${esc([r.genre, r.album, r.year, r.label, r.comment].filter(Boolean).join(' · '))}">${esc(r.genre)}</td>
                 <td class="c-bpm editable" data-edit="bpm" title="Shift+clic para corregir el BPM">${r.bpm ? (+r.bpm).toFixed(r.bpm % 1 ? 2 : 0) : ''}</td>
@@ -523,6 +573,7 @@
                 <td class="c-energy editable" data-edit="energy">${r.energy || ''}</td>
                 <td class="c-layer editable" data-edit="layer"><span class="layer layer-${(r.layer || '').toLowerCase()}">${esc(r.layer || '—')}</span></td>
                 <td class="c-rating">${r.lib ? [1, 2, 3, 4, 5].map(n => `<span class="star${n <= r.rating ? ' on' : ''}" data-star="${n}">★</span>`).join('') : ''}</td>
+                <td class="c-plays" title="${r.lib ? esc(`${r.ownPlays} en dj-palooza${r.rbPlays ? ` + ${r.rbPlays} en rekordbox` : ''}${r.lastPlayed ? ` · última: ${fmtWhen(r.lastPlayed)}` : ''}`) : ''}">${r.plays || ''}</td>
                 <td class="c-duration">${fmtDur(r.duration)}</td>
                 <td class="c-ext">${esc((r.ext || '').toUpperCase())}</td>
                 <td class="c-analyzed">${status}</td></tr>`;
@@ -531,6 +582,10 @@
         tbody.querySelectorAll('tr[data-key]').forEach(tr => {
             tr.addEventListener('click', e => {
                 const row = state.visible.find(x => x.key === tr.dataset.key);
+                if (e.target.closest('[data-pv]') && row && row.lib) {
+                    if (preview.id === row.lib.id) stopPreview(); else startPreview(row.lib.id);
+                    return;
+                }
                 const star = e.target.closest('[data-star]');
                 if (star && row && row.lib) { const n = +star.dataset.star; setMeta(row.lib.id, { rating: n === row.rating ? null : n }); return; }
                 if (e.target.closest('[data-color]') && row && row.lib) {
@@ -873,6 +928,66 @@
         } catch (e) { status(`No se pudo importar: ${e.message}`, 'err'); }
     }
 
+    // -------------------------------------------------------------------------
+    // Preescucha (sin cargar en un deck)
+    // -------------------------------------------------------------------------
+    const preview = { id: null };
+    const clampPv = v => Math.min(1, Math.max(0, v));
+    const decksPlaying = () => !!(window.djDecks && (window.djDecks.isPlaying('A') || window.djDecks.isPlaying('B')));
+
+    function startPreview(libId) {
+        const t = state.byId.get(libId);
+        const eng = app().ensureAudioEngine ? app().ensureAudioEngine() : null;
+        const el = $('#lib-preview');
+        if (!t || !el || !eng || !eng.previewAttach || !eng.previewAttach(el)) { status('La preescucha necesita el motor de audio', 'err'); return; }
+        if (eng.previewRoute() === 'master' && decksPlaying()) {
+            status('Con la salida Estéreo la preescucha saldría por los parlantes: pará los decks, o en la CONSOLA elegí salida «split» o una placa de 4 canales', 'warn');
+            return;
+        }
+        preview.id = libId;
+        // Arranca en la parte del medio (donde ya está el tema), sin que se escuche el principio
+        const start = (t.duration || 0) * 0.3;
+        el.preload = 'auto';
+        el.src = `media/${encodeURIComponent(libId)}${start ? `#t=${start.toFixed(1)}` : ''}`;
+        const fix = () => {
+            el.removeEventListener('loadedmetadata', fix);
+            if (preview.id !== libId) return;
+            if (!start && el.duration) el.currentTime = el.duration * 0.3;
+            else if (start && el.currentTime < start - 1) el.currentTime = start;
+        };
+        el.addEventListener('loadedmetadata', fix);
+        el.play().catch(() => { });
+        $('#lib-pv-title').textContent = `${t.title}${t.artist ? ' — ' + t.artist : ''}`;
+        $('#lib-pv-box').classList.add('on');
+        renderTable();
+    }
+
+    function stopPreview(msg) {
+        const el = $('#lib-preview');
+        if (el) { el.pause(); el.removeAttribute('src'); el.load(); }
+        preview.id = null;
+        const box = $('#lib-pv-box');
+        if (box) box.classList.remove('on');
+        if ($('#lib-pv-title')) $('#lib-pv-title').textContent = 'Preescucha';
+        if ($('#lib-pv-time')) $('#lib-pv-time').textContent = '';
+        if ($('#lib-pv-pos')) $('#lib-pv-pos').style.width = '0';
+        if (msg) status(msg, 'warn');
+        renderTable();
+    }
+
+    function previewTick() {
+        if (!preview.id) return;
+        const el = $('#lib-preview');
+        const eng = window.djEngine;
+        // Con salida estéreo, si arranca un deck se corta (no puede salir por los parlantes)
+        if (eng && eng.previewRoute && eng.previewRoute() === 'master' && decksPlaying()) { stopPreview('Preescucha cortada: arrancó un deck y la salida es Estéreo'); return; }
+        if (el.ended) { stopPreview(); return; }
+        if (el.duration) {
+            $('#lib-pv-pos').style.width = `${(el.currentTime / el.duration) * 100}%`;
+            $('#lib-pv-time').textContent = `${fmtDur(el.currentTime) || '0:00'} / ${fmtDur(el.duration)}`;
+        }
+    }
+
     async function rescan() {
         try {
             status('Buscando temas…');
@@ -892,7 +1007,14 @@
         toggle: () => setOpen(!state.open),
         isOpen: () => state.open,
         refresh: () => { if (state.open) render(); },
-        harmonicDistance, camelotOf
+        // Un deck avisa que un tema sonó: se actualizan las veces y el historial
+        notePlayed(libId, r) {
+            const t = state.byId.get(libId);
+            if (t && r) { t.plays = r.plays; t.lastPlayed = r.lastPlayed; }
+            if (state.historyLoaded) loadHistory(); else if (state.open) render();
+        },
+        harmonicDistance, camelotOf,
+        preview: id => startPreview(id), stopPreview: () => stopPreview(), previewing: () => preview.id
     };
 
     document.addEventListener('DOMContentLoaded', () => {

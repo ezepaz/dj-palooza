@@ -812,6 +812,7 @@
                 this.outMasterTap.connect(this.outMerger);
             }
             this.outMerger.connect(dest);
+            this._routePreview();
             this._emit('change', { param: 'outputMode' });
         }
 
@@ -824,6 +825,33 @@
 
         canSelectDevice() {
             return !!(this.ctx && typeof this.ctx.setSinkId === 'function');
+        }
+
+        // ---- Preescucha de la biblioteca ----
+        // Va a los auriculares (salida split o placa de 4 canales), después de la perilla de
+        // auriculares y sin pasar por el master. Con salida estéreo no hay auriculares: va directo a
+        // la placa (sin grabación ni medidores) y la biblioteca solo la deja sonar con los decks parados.
+        previewAttach(el) {
+            if (!this.ctx) return false;
+            if (this.previewEl === el) return true;
+            this.previewEl = el;
+            el.volume = 1;
+            this.previewSrc = this.ctx.createMediaElementSource(el);
+            this.previewGain = this.ctx.createGain();
+            this.previewGain.gain.value = 0.9;
+            this.previewSrc.connect(this.previewGain);
+            this._routePreview();
+            return true;
+        }
+        previewRoute() {
+            const m = this.state.outputMode;
+            return m === 'split' || m === 'quad' ? 'cue' : 'master';
+        }
+        _routePreview() {
+            if (!this.previewGain || !this.hpSum) return;
+            this.previewGain.disconnect();
+            if (this.previewRoute() === 'cue') this.previewGain.connect(this.hpSum);
+            else if (this.outMasterTap) this.previewGain.connect(this.outMasterTap);
         }
 
         async setOutputDevice(deviceId) {

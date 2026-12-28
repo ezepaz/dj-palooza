@@ -195,6 +195,14 @@ reglas de dj-palooza.
   mouse; el buscador también busca en todo eso.
 - **Carpetas:** abajo en la barra lateral. Las que agregás desde la parte de rekordbox se pueden
   sacar con la ×.
+- **Preescucha:** el ▶ de cada fila (o el botón de auriculares de arriba con un tema elegido) lo
+  hace sonar desde la mitad, sin cargarlo en un deck; la barrita amarilla sirve para moverse. Va
+  por los **auriculares** (en la CONSOLA, salida «split» o placa de 4 canales). Con la salida
+  Estéreo no hay auriculares, así que solo suena con los decks parados y se corta si arranca uno:
+  nunca sale por los parlantes mientras tocás.
+- **Historial y reproducciones:** cada tema que suena en el master al menos 30 segundos queda en
+  **Historial** (barra lateral, lo último arriba con la hora). La columna **Rep.** cuenta las veces
+  que sonó en dj-palooza más las que traía rekordbox.
 
 ## rekordbox (opcional)
 

@@ -185,6 +185,20 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     check('...y queda guardada como estaba', Math.abs(restored.gridOffset - g0.off) < 0.0002 && Math.abs(restored.bpm - g0.bpm) < 0.002, { bpm: restored.bpm, off: restored.gridOffset });
     await ev(() => document.getElementById('dk-grid-edit').click());
 
+    // ---------------- historial: 30 s sonando en el master cuenta una reproducción
+    const libA = await ev(() => djDecks.D.A.libId);
+    const n0 = (await ev(async () => (await (await fetch('api/history')).json()).history.length));
+    await ev(() => {
+        djDecks.seek('A', djDecks.D.A.cuePoint);
+        djEngine.deck('A').setFader(1);
+        if (djApp.setCrossfader) djApp.setCrossfader(0); else djEngine.setCrossfader(0);
+        djDecks.togglePlay('A');
+    });
+    const logged = await waitFor(n => fetch('api/history').then(r => r.json()).then(j => j.history.length > n), 40000, n0);
+    const h0 = await ev(async () => (await (await fetch('api/history')).json()).history[0]);
+    check('30 s sonando en el master: queda en el historial', logged && h0.trackId === libA && h0.deck === 'A', h0);
+    await ev(() => { if (djDecks.isPlaying('A')) djDecks.togglePlay('A'); });
+
     check('sin errores en la página', errors.length === 0, errors.slice(0, 5));
     console.log(fails ? `${fails} FALLAS` : 'TODO OK');
     await browser.close();
