@@ -827,6 +827,7 @@
     }
 
     let lastHud = 0, lastFlow = 0;
+    const ROLE_CLASS = { 'AL AIRE': 'aire', ENTRANDO: 'entra', LISTO: 'listo', SONANDO: 'suena', 'PRÓXIMO': 'prox' };
     function updateHud(force) {
         const now = performance.now();
         if (!force && now - lastHud < 90) return;
@@ -842,6 +843,13 @@
             box.classList.toggle('active-deck', id === activeDeck);
             box.classList.toggle('incoming', transitionTo === id);
             setText(`deck-${lid}-role`, role);
+            // El mismo estado en la cabecera del deck de la consola
+            const roleEl = $(`mx-role-${id}`);
+            if (roleEl) {
+                setText(`mx-role-${id}`, role);
+                const cls = `mx-deck-role r-${ROLE_CLASS[role]}`;
+                if (roleEl.className !== cls) roleEl.className = cls;
+            }
             setText(`deck-${lid}-title`, t ? t.title : '—');
             let meta = '';
             if (t && d && d.hasTrack(id)) {

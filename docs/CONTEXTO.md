@@ -191,6 +191,33 @@ temas con el medio beat bien:
       para el CUE en auriculares hace falta salida «split» o placa de 4 canales. Perillas y rieles de
       los faders con más contraste. Las pruebas de ui.js miden que el mixer esté en el medio, completo,
       y el engranaje.
+- [x] Consola más fácil de encontrar para un DJ (29/12; el usuario pidió revisar su captura de
+      rekordbox y sugerir cambios «no igual, pero más parecido y amigable», y aprobó los tres primeros).
+      1) El crossfader baja al mixer, entre los dos faders de canal: `mixer-ui.js` mueve el mismo
+      `.crossfader-track` (mismo `#crossfader`, con sus eventos y su MIDI) a `.mx-xf-row`, la fila de
+      abajo de `.mx-center` (ahora una grilla de 3 columnas más esa fila), cuando el `body` tiene
+      `mixer-open` (un MutationObserver sobre la clase), y lo devuelve a la franja del show al cerrar.
+      2) Cada deck dice qué tiene: en la cabecera, título y artista (`#mx-title-X`, `#mx-artist-X`, de
+      `mixer-ui.js`), el estado AL AIRE / PRÓXIMO / ENTRANDO / LISTO / SONANDO (`#mx-role-X`, lo pone
+      `updateHud` de `app.js` con la misma lógica que las tarjetas del show) y el tiempo que falta en
+      grande (`.mx-deck-remain`, de `deck-ui.js`; titila en rojo los últimos 30 s). La vista general
+      del tema pasa a su propia fila, a lo ancho del deck. Se arregló el redondeo de `fmt`
+      (`deck-ui.js`): 419,97 s salía «06:60.0».
+      3) Arriba, una sola línea: con la consola abierta se ocultan las tarjetas de A y B y el BPM de la
+      franja del show (están en cada deck), y CUE/PLAY con compás, frase y salida van al lado del
+      piloto (`.panel-center` en fila). El piloto conserva todos sus botones, con márgenes más justos.
+      En la pantalla del usuario (1536x704) la franja de arriba pasó de 123 a 55 px, la lista de 6 a 7
+      temas y el fader de canal de 68 a 88 px; las ondas quedaron igual (el resto del lugar se lo
+      llevaron las cabeceras de los decks). En 1366 de ancho la línea de arriba se parte en dos.
+      `tests/e2e/ui.js` lo mide: cabeceras, crossfader en el mixer (y de vuelta arriba con la consola
+      cerrada), una sola línea arriba y 7 temas a la vista.
+- [ ] Ideas de interfaz sugeridas el 29/12 que quedaron para después: CUE y PLAY grandes abajo a la
+      izquierda de cada deck (como en las CDJ); nombres HOT CUE / LOOP / SALTO sobre cada grupo de
+      botones y el tamaño del salto junto a ‹ ›; pestañas SETLIST / BIBLIOTECA / PLAYLISTS / HISTORIAL
+      en la lista de abajo (lo que se carga de afuera del setlist entra como próximo); arrastrar un tema
+      a un deck para cargarlo («Arrastrá un tema acá» en el deck vacío); puntito de compatibilidad en
+      cada fila del setlist; la hora real arriba; un «?» con los atajos de teclado. Lo que no se copia
+      de rekordbox: el plato redondo, sus colores, sus íconos y las letras de sus pads.
 - [x] Grillas corregidas a mano en la biblioteca del usuario (28/12, con su OK, por
       `POST /api/track/<id>`; respaldo antes en `respaldo/library-antes-de-grillas-28-12.db`):
       Rockka - Lost in Akrabah 0,25 / 121 (la de rekordbox), GMJ, Matter - Verticality 0,039 / 121

@@ -137,7 +137,7 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     await page.setViewport({ width: 1536, height: 704, deviceScaleFactor: 1.25 }); // 1920x1080 al 125 %
     await sleep(600);
     const lay1 = await layout();
-    check('consola abierta (1920x1080 al 125 %): lista abajo, 6 temas a la vista, nada cortado', lay1.debajo && lay1.filas >= 6 && lay1.alto <= 30 && lay1.cortados === 0 && lay1.entra, lay1);
+    check('consola abierta (1920x1080 al 125 %): lista abajo, 7 temas a la vista, nada cortado', lay1.debajo && lay1.filas >= 7 && lay1.alto <= 30 && lay1.cortados === 0 && lay1.entra, lay1);
     // El mixer va en el medio, entre los dos decks, con los dos canales completos y a la vista
     const mix = await ev(() => {
         const R = e => e.getBoundingClientRect();
@@ -153,6 +153,38 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     });
     const canalOk = c => !!c && ['TRIM', 'HI', 'MID', 'LOW', 'FILTER'].every(n => c.perillas.split(' ').includes(n)) && c.chica >= 30 && c.cue && c.fader >= 60 && c.dentro;
     check('mixer en el medio: TRIM, HI, MID, LOW, FILTER, CUE y fader de los dos canales, perillas grandes', mix.enElMedio && canalOk(mix.A) && canalOk(mix.B), mix);
+    // Cada deck dice qué tiene: título, artista, estado y el tiempo que falta, en grande
+    const cab = await ev(() => ['A', 'B'].map(id => {
+        const s = document.querySelector('.mx-strip-' + id.toLowerCase()), t = djApp.deckTrack(id) || {};
+        const el = c => s.querySelector(c), vis = e => !!e && e.getBoundingClientRect().width > 0;
+        const rem = el('.mx-deck-remain');
+        return { id, titulo: el('.mx-deck-title').textContent === t.title && vis(el('.mx-deck-title')), artista: el('.mx-deck-artist').textContent === (t.artist || ''),
+            estado: el('.mx-deck-role').textContent, tiempo: rem.textContent, grande: parseFloat(getComputedStyle(rem).fontSize) >= 16 && vis(rem) };
+    }));
+    check('cada deck dice qué tiene: título, artista, estado y el tiempo que falta en grande (sin «60» en los segundos)',
+        cab.every(c => c.titulo && c.artista && c.estado && c.grande && /^-\d\d:[0-5]\d\.\d$/.test(c.tiempo)) && cab[0].estado === 'AL AIRE', cab);
+    // El crossfader va abajo del mixer, entre los dos faders de canal, y mueve el motor
+    const xfm = await ev(async () => {
+        const R = e => e.getBoundingClientRect();
+        const xf = document.getElementById('crossfader'), x = R(xf);
+        const fa = R(document.querySelector('.mx-chan-a .mx-ch-fader')), fb = R(document.querySelector('.mx-chan-b .mx-ch-fader'));
+        const antes = djEngine.state.crossfader;
+        xf.value = '200'; xf.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 120));
+        const movido = djEngine.state.crossfader;
+        xf.value = String(Math.round(antes * 1000)); xf.dispatchEvent(new Event('input', { bubbles: true }));
+        return { enMixer: !!xf.closest('.mx-center'), abajo: x.top >= Math.max(fa.bottom, fb.bottom) - 1, entre: x.left < fa.right && x.right > fb.left, movido: +movido.toFixed(3) };
+    });
+    check('el crossfader está abajo del mixer, entre los dos faders, y mueve el sonido', xfm.enMixer && xfm.abajo && xfm.entre && Math.abs(xfm.movido - 0.2) < 0.01, xfm);
+    // Arriba, una sola línea: CUE y PLAY del show, compás y frase, y el piloto con todos sus botones
+    const barra = await ev(() => {
+        const R = e => e.getBoundingClientRect();
+        const ids = ['btn-cue', 'btn-play-pause', 'pl-power', 'pl-ext', 'pl-now', 'pl-skip', 'pl-style', 'pl-bars', 'pl-extbars', 'pl-continue', 'pl-swap', 'pl-tempo'];
+        const rs = ids.map(id => R(document.getElementById(id)));
+        const mids = rs.filter(r => r.width > 0).map(r => (r.top + r.bottom) / 2);
+        return { alto: Math.round(R(document.querySelector('.panel-center')).height), visibles: mids.length, total: ids.length, linea: Math.round(Math.max(...mids) - Math.min(...mids)), compas: !!document.getElementById('abs-bar-num').offsetParent };
+    });
+    check('arriba una sola línea: CUE y PLAY, compás y frase, y el piloto con todos sus botones', barra.visibles === barra.total && barra.linea <= 12 && barra.alto <= 64 && barra.compas, barra);
     await page.click('#mx-cfg-btn');
     await sleep(250);
     const cfg = await ev(() => {
@@ -176,12 +208,17 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     await page.keyboard.press('p');
     check('P prende el piloto', await ev(() => djPilot.isEnabled()));
     await page.keyboard.press('p');
+    const xfLugar = () => ev(() => { const xf = document.getElementById('crossfader'); return xf.closest('.mx-center') ? 'mixer' : xf.closest('.transport-center') && xf.offsetParent ? 'arriba' : '?'; });
     await page.keyboard.press('m');
     await sleep(300);
     const mixerOpen = await ev(() => document.body.classList.contains('mixer-open'));
+    const xf1 = await xfLugar();
     await page.keyboard.press('m');
     await sleep(300);
+    const xf2 = await xfLugar();
     check('M abre y cierra la consola', mixerOpen !== (await ev(() => document.body.classList.contains('mixer-open'))));
+    check('el crossfader acompaña a la consola: arriba con la consola cerrada, abajo del mixer con la consola abierta',
+        xf1 === (mixerOpen ? 'mixer' : 'arriba') && xf2 === (mixerOpen ? 'arriba' : 'mixer'), { mixerOpen, xf1, xf2 });
     await page.keyboard.press('Space');
     check('ESPACIO pausa', await waitFor(() => !djDecks.isPlaying('A') && !djDecks.isPlaying('B'), 3000));
 

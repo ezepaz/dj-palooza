@@ -744,16 +744,24 @@ body.vj-mode-active .mixer-panel { display: none !important; }
 }
 /* Mixer del centro: canal A, master y canal B */
 .mx-center {
-    display: flex;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: auto auto auto;
+    grid-template-rows: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    row-gap: 6px;
     min-width: 0;
     padding: 8px 12px;
     border-left: 1px solid var(--mx-line);
     border-right: 1px solid var(--mx-line);
     background: rgba(255, 255, 255, 0.03);
 }
-.mx-center .mx-master { position: relative; padding: 0; }
+.mx-center .mx-master { position: relative; padding: 0; min-height: 0; }
 .mx-chan { display: flex; gap: 8px; min-height: 0; }
+/* Crossfader abajo del mixer, entre los dos faders de canal (con la consola cerrada vuelve arriba) */
+.mx-xf-row { grid-column: 1 / -1; display: flex; justify-content: center; min-width: 0; }
+.mx-xf-row .crossfader-track { width: 100%; max-width: 300px; gap: 8px; font-size: 0.7rem; }
+.mx-xf-row .crossfader-track span:first-child { color: var(--color-deck-a); }
+.mx-xf-row .crossfader-track span:last-child { color: var(--color-deck-b); }
 
 .mx-strip-head {
     display: flex;
@@ -782,6 +790,21 @@ body.vj-mode-active .mixer-panel { display: none !important; }
     font-family: 'Montserrat', sans-serif;
     font-size: 0.75rem;
 }
+.mx-deck-artist {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: 'Montserrat', sans-serif;
+    font-size: 0.68rem;
+}
+/* Estado del deck: al aire, próximo, entrando (lo pone app.js) */
+.mx-deck-role { font-size: 0.55rem; font-weight: 700; letter-spacing: 0.1em; text-align: center; }
+.mx-deck-role.r-aire { color: #fff; }
+.mx-deck-role.r-suena { color: #e5e7eb; }
+.mx-deck-role.r-entra { color: #facc15; animation: mx-blink 0.8s ease-in-out infinite; }
+/* Tiempo que falta: grande, y titila en rojo los últimos 30 segundos */
+.mx-deck-remain { font-size: 1.05rem; font-weight: 700; color: var(--text-primary); }
+.mx-deck-remain.warn { color: #f87171; animation: mx-blink 1s ease-in-out infinite; }
+@keyframes mx-blink { 50% { opacity: 0.35; } }
 .mx-deck-bpm b { color: var(--text-primary); font-size: 0.95rem; }
 .mx-deck-pitch { min-width: 52px; text-align: right; }
 .mx-strip-b .mx-strip-head { flex-direction: row-reverse; }
@@ -1077,8 +1100,6 @@ body.mixer-open .mixer-panel { display: flex; }
     font-size: 0.62rem; color: #fff; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none;
 }
 .dk-elapsed { left: 6px; }
-.dk-remain { right: 6px; }
-.dk-remain.warn { color: #f87171; animation: mx-rec-pulse 1s infinite; }
 .mx-deck-key { color: #facc15; font-weight: 700; min-width: 30px; }
 
 .dk-transport { width: 152px; gap: 5px; }
@@ -1606,38 +1627,53 @@ body.mixer-open .panel-left,
 body.library-open.mixer-open .lib-view { order: 3; flex: 1 1 0; height: auto; min-height: 0; margin-top: 6px; }
 body.mixer-open .bass-hud { display: none; }
 
-/* --- Arriba: temas de A y B, CUE/PLAY y crossfader en una franja --- */
-body.mixer-open .transport-bar { grid-template-columns: minmax(0, 1fr) minmax(560px, 1.3fr) minmax(0, 1fr); gap: 8px; }
-body.mixer-open .deck-hud-status { padding: 4px 10px; }
-body.mixer-open .deck-song-title { font-size: 0.8rem; margin: 1px 0 0; }
-body.mixer-open .deck-volume-bar { margin-top: 3px; }
-body.mixer-open .transport-center { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-content: center; }
-body.mixer-open .transport-buttons .traktor-btn { height: 30px; padding: 0 14px; font-size: 0.78rem; }
-body.mixer-open .transport-readout { align-self: center; }
-body.mixer-open .phrasing-bar-progress, body.mixer-open .crossfader-track { grid-column: 1 / -1; }
-body.mixer-open .pilot-panel { padding: 3px 8px; row-gap: 4px; }
-body.mixer-open .pl-btn { padding: 4px 9px; }
+/* --- Arriba, en una sola línea: CUE/PLAY del show, compás y frase del tema al aire, y el piloto
+   con todos sus botones. El tema, el tiempo y el BPM de cada deck están en su cabecera, y el
+   crossfader abajo del mixer --- */
+body.mixer-open .panel-center { flex-direction: row; flex-wrap: wrap; align-items: stretch; }
+body.mixer-open .transport-bar { display: flex; flex: 0 0 auto; }
+body.mixer-open .deck-hud-status, body.mixer-open .bpm-badge { display: none; }
+body.mixer-open .transport-center {
+    display: grid; grid-template-columns: auto auto; grid-template-rows: minmax(0, 1fr) auto;
+    column-gap: 8px; row-gap: 3px; align-items: center; padding: 0 4px;
+}
+body.mixer-open .transport-buttons { grid-row: 1 / 3; }
+body.mixer-open .transport-buttons .traktor-btn { height: 30px; padding: 0 10px; font-size: 0.78rem; }
+body.mixer-open .transport-readout { flex-direction: column; align-items: flex-start; gap: 1px; line-height: 1.25; }
+body.mixer-open .phrasing-bar-progress { grid-area: 2 / 2; }
+body.mixer-open .pilot-panel { flex: 1 1 0; min-width: 0; padding: 3px 8px; column-gap: 5px; row-gap: 4px; }
+body.mixer-open .pl-btn { padding: 4px 7px; }
+body.mixer-open .pl-mixes { padding: 4px 7px; }
+body.mixer-open .pl-status { flex: 1 1 140px; min-width: 120px; }
 
-/* --- Decks: nombre, vista general y tempo en una fila; controles en dos columnas --- */
+/* --- Decks: arriba qué tiene cada uno (título, artista, estado y el tiempo que falta en grande),
+   tono, BPM y pitch; la vista general del tema a lo ancho; abajo los controles (espejado en B) --- */
 body.mixer-open .mx-strip {
-    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; grid-template-rows: auto auto;
-    column-gap: 10px; row-gap: 5px; align-items: center; padding: 6px 12px;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; grid-template-rows: auto auto auto auto;
+    column-gap: 10px; row-gap: 1px; align-items: center; padding: 5px 12px;
 }
 body.mixer-open .mx-strip-b { grid-template-columns: auto auto auto minmax(0, 1fr) auto; }
 body.mixer-open .mx-strip > .mx-strip-head { display: contents; }
-body.mixer-open .mx-strip .mx-deck-title { display: none; }
-body.mixer-open .mx-strip .dk-overview-wrap { height: 26px; margin: 0; min-width: 0; }
+body.mixer-open .mx-strip-head > * { line-height: 1.15; }
+body.mixer-open .mx-strip .mx-deck-title { font-size: 0.84rem; font-weight: 700; }
+body.mixer-open .mx-strip .dk-overview-wrap { grid-area: 3 / 1 / 4 / -1; height: 26px; margin: 3px 0 4px; min-width: 0; }
 body.mixer-open .mx-strip-a .mx-deck-tag { grid-area: 1 / 1; }
-body.mixer-open .mx-strip-a .dk-overview-wrap { grid-area: 1 / 2; }
-body.mixer-open .mx-strip-a .mx-deck-key { grid-area: 1 / 3; }
-body.mixer-open .mx-strip-a .mx-deck-bpm { grid-area: 1 / 4; }
-body.mixer-open .mx-strip-a .mx-deck-pitch { grid-area: 1 / 5; }
-body.mixer-open .mx-strip-b .mx-deck-pitch { grid-area: 1 / 1; }
-body.mixer-open .mx-strip-b .mx-deck-bpm { grid-area: 1 / 2; }
-body.mixer-open .mx-strip-b .mx-deck-key { grid-area: 1 / 3; }
-body.mixer-open .mx-strip-b .dk-overview-wrap { grid-area: 1 / 4; }
+body.mixer-open .mx-strip-a .mx-deck-role { grid-area: 2 / 1; }
+body.mixer-open .mx-strip-a .mx-deck-title { grid-area: 1 / 2 / 2 / 5; }
+body.mixer-open .mx-strip-a .mx-deck-remain { grid-area: 1 / 5; justify-self: end; }
+body.mixer-open .mx-strip-a .mx-deck-artist { grid-area: 2 / 2; }
+body.mixer-open .mx-strip-a .mx-deck-key { grid-area: 2 / 3; }
+body.mixer-open .mx-strip-a .mx-deck-bpm { grid-area: 2 / 4; }
+body.mixer-open .mx-strip-a .mx-deck-pitch { grid-area: 2 / 5; }
+body.mixer-open .mx-strip-b .mx-deck-remain { grid-area: 1 / 1; justify-self: start; }
+body.mixer-open .mx-strip-b .mx-deck-title { grid-area: 1 / 2 / 2 / 5; }
 body.mixer-open .mx-strip-b .mx-deck-tag { grid-area: 1 / 5; }
-body.mixer-open .mx-strip-body { grid-area: 2 / 1 / 3 / -1; height: 120px; flex: none; gap: 10px; }
+body.mixer-open .mx-strip-b .mx-deck-pitch { grid-area: 2 / 1; }
+body.mixer-open .mx-strip-b .mx-deck-bpm { grid-area: 2 / 2; }
+body.mixer-open .mx-strip-b .mx-deck-key { grid-area: 2 / 3; }
+body.mixer-open .mx-strip-b .mx-deck-artist { grid-area: 2 / 4; text-align: right; }
+body.mixer-open .mx-strip-b .mx-deck-role { grid-area: 2 / 5; }
+body.mixer-open .mx-strip-body { grid-area: 4 / 1 / 5 / -1; height: 120px; flex: none; gap: 10px; }
 
 /* Transporte del deck: botones de un lado, pads y loops del otro (espejado en B) */
 body.mixer-open .dk-transport {

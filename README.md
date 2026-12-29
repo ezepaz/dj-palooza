@@ -34,12 +34,17 @@ Abrí `http://localhost:8000` en **Chrome o Edge**. El audio arranca con el prim
   (⌖ marca en la posición actual) y el flujo del show (*Retrasar* / *Adelantar* la explosión).
 - **Centro:** los dos decks con CUE/PLAY, BPM, compás, frase y salida, el crossfader, el piloto
   automático, el **HUD de bajo** y las notas teatrales del tema.
-- **CONSOLA** (`M`): la pantalla para mezclar. Arriba, los dos temas con CUE/PLAY y el crossfader,
-  el piloto y las formas de onda. Debajo, los decks completos (hot cues, loops, pitch), parejos: A a
-  la izquierda y B a la derecha, y **en el medio el mixer**: por canal TRIM, HI, MID y LOW (cada uno
-  con KILL), FILTER, CUE de auriculares y fader; entre los dos canales el MASTER, los auriculares
-  (PHONES y CUE/MST), REC y el engranaje con la salida de audio, la placa y la curva del
-  crossfader. **Abajo, la lista del setlist**, una fila por tema (título, artista,
+- **CONSOLA** (`M`): la pantalla para mezclar. Arriba, en una sola línea, el CUE/PLAY del show, el
+  compás, la frase y la salida del tema al aire, y el piloto con todos sus botones; debajo, las formas
+  de onda. Después los decks completos, parejos: A a la izquierda y B a la derecha. **Cada deck dice
+  qué tiene:** título, artista, si está AL AIRE, es el PRÓXIMO o está ENTRANDO, el **tiempo que
+  falta en grande** (titila en rojo los últimos 30 segundos), tonalidad, BPM y pitch, la vista
+  general del tema a lo ancho y sus controles (hot cues, loops, pitch). **En el medio el mixer**:
+  por canal TRIM, HI, MID y LOW (cada uno con KILL), FILTER, CUE de auriculares y fader; entre los
+  dos canales el MASTER, los auriculares (PHONES y CUE/MST), REC y el engranaje con la salida de
+  audio, la placa y la curva del crossfader; y **el crossfader abajo, entre los dos faders**, como en
+  cualquier mixer (con la consola cerrada vuelve arriba). **Abajo, la lista del setlist**, una fila
+  por tema (título, artista,
   BPM, tono, tiempo, capa, energía, entrada–salida), para elegir con la perilla BROWSE y cargar con
   LOAD A/B. Con la biblioteca abierta, la biblioteca ocupa ese lugar. El HUD de bajo se ve con la
   consola cerrada.

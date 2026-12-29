@@ -1402,22 +1402,27 @@
         const strip = parts.strips[id];
         const d = D[id];
 
-        // Tonalidad y tiempos en la cabecera
+        // Tonalidad y tiempo que falta en la cabecera (el tiempo, grande y en rojo los últimos 30 s)
         const keyEl = document.createElement('span');
         keyEl.className = 'mx-deck-key';
         keyEl.title = 'Tonalidad (Camelot). Con keylock apagado refleja el cambio de pitch';
         strip.head.insertBefore(keyEl, strip.head.querySelector('.mx-deck-bpm'));
         d.ui.key = keyEl;
+        const remEl = document.createElement('span');
+        remEl.className = 'mx-deck-remain';
+        remEl.title = 'Tiempo que falta (titila en rojo los últimos 30 segundos)';
+        remEl.textContent = '-00:00.0';
+        strip.head.appendChild(remEl);
+        d.ui.remain = remEl;
 
-        // Vista general del tema
+        // Vista general del tema, con el tiempo que pasó
         const ov = document.createElement('div');
         ov.className = 'dk-overview-wrap';
         ov.innerHTML = `<canvas class="dk-overview"></canvas>
-            <span class="dk-time dk-elapsed">00:00.0</span><span class="dk-time dk-remain">-00:00.0</span>`;
+            <span class="dk-time dk-elapsed">00:00.0</span>`;
         strip.el.insertBefore(ov, strip.body);
         d.ui.overview = ov.querySelector('canvas');
         d.ui.elapsed = ov.querySelector('.dk-elapsed');
-        d.ui.remain = ov.querySelector('.dk-remain');
         d.ui.overview.addEventListener('pointerdown', e => {
             const dur = (d.el && d.el.duration) || 0;
             if (!dur) return;
@@ -1555,9 +1560,11 @@
         return Math.round(12 * Math.log2(ed.getRate()));
     }
 
+    // mm:ss.d. Se redondea a décimas antes de separar minutos y segundos: si no, 6:59.97 sale "06:60.0"
     const fmt = s => {
         if (!isFinite(s) || s < 0) s = 0;
-        const m = Math.floor(s / 60), sec = s - m * 60;
+        const t = Math.round(s * 10) / 10;
+        const m = Math.floor(t / 60), sec = t - m * 60;
         return `${String(m).padStart(2, '0')}:${sec.toFixed(1).padStart(4, '0')}`;
     };
 

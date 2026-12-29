@@ -200,10 +200,14 @@
         const st = () => (D() ? D().state : null);
         const strip = div(`mx-strip mx-strip-${id.toLowerCase()}`);
 
+        // Cabecera: qué tema tiene el deck (título y artista), si está al aire o es el próximo,
+        // tempo y pitch. deck-ui suma la tonalidad, el tiempo que falta y la vista general.
         const head = div('mx-strip-head');
         head.innerHTML = `
             <span class="mx-deck-tag">DECK ${id}</span>
+            <span class="mx-deck-role" id="mx-role-${id}"></span>
             <span class="mx-deck-title" id="mx-title-${id}">—</span>
+            <span class="mx-deck-artist" id="mx-artist-${id}"></span>
             <span class="mx-deck-bpm"><b id="mx-bpm-${id}">---.-</b> BPM</span>
             <span class="mx-deck-pitch" id="mx-pitch-${id}">+0.0%</span>`;
         strip.appendChild(head);
@@ -460,12 +464,27 @@
         const a = buildDeckStrip('A');
         const master = buildMasterSection();
         const b = buildDeckStrip('B');
-        // Mixer en el centro: canal A, master y canal B, entre los dos decks
-        const center = div('mx-center', [a.chan, master.el, b.chan]);
+        // Mixer en el centro: canal A, master y canal B, entre los dos decks; abajo, el crossfader
+        const xfRow = div('mx-xf-row');
+        const center = div('mx-center', [a.chan, master.el, b.chan, xfRow]);
         const inner = div('mx-inner', [a.el, center, b.el]);
         host.appendChild(inner);
         meters = { A: a.meter, B: b.meter, L: master.meterL, R: master.meterR };
         window.djMixerParts = { host, inner, strips: { A: a, B: b }, master, center };
+
+        // El crossfader es uno solo: con la consola abierta baja al mixer, entre los dos faders de
+        // canal (como en cualquier mixer); en la vista del show vuelve a su lugar de arriba
+        const xf = document.querySelector('.crossfader-track');
+        if (xf) {
+            const home = { parent: xf.parentNode, next: xf.nextElementSibling };
+            const place = () => {
+                const open = document.body.classList.contains('mixer-open');
+                if (open && xf.parentNode !== xfRow) xfRow.appendChild(xf);
+                else if (!open && xf.parentNode !== home.parent) home.parent.insertBefore(xf, home.next);
+            };
+            new MutationObserver(place).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+            place();
+        }
 
         const toggle = document.getElementById('btn-mixer-toggle');
         const setOpen = open => {
@@ -518,10 +537,15 @@
             const track = deckInfo(id);
             const rate = d ? d.getRate() : 1;
             const titleEl = document.getElementById(`mx-title-${id}`);
+            const artistEl = document.getElementById(`mx-artist-${id}`);
             const bpmEl = document.getElementById(`mx-bpm-${id}`);
             const pitchEl = document.getElementById(`mx-pitch-${id}`);
             const title = track ? track.title : '—';
+            const artist = track ? (track.artist || '') : '';
+            const full = track ? (artist ? `${title} — ${artist}` : title) : '';
             if (titleEl.textContent !== title) titleEl.textContent = title;
+            if (titleEl.title !== full) titleEl.title = full;
+            if (artistEl.textContent !== artist) { artistEl.textContent = artist; artistEl.title = artist; }
             // BPM real: el del beatgrid analizado (si existe) por el pitch actual
             const bpmVal = window.djDecks && track ? window.djDecks.effectiveBpm(id) : (track && track.bpm ? parseFloat(track.bpm) * rate : 0);
             const bpm = bpmVal ? bpmVal.toFixed(1) : '---.-';
