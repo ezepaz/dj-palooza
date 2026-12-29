@@ -35,8 +35,11 @@ Abrí `http://localhost:8000` en **Chrome o Edge**. El audio arranca con el prim
 - **Centro:** los dos decks con CUE/PLAY, BPM, compás, frase y salida, el crossfader, el piloto
   automático, el **HUD de bajo** y las notas teatrales del tema.
 - **CONSOLA** (`M`): la pantalla para mezclar. Arriba, los dos temas con CUE/PLAY y el crossfader,
-  el piloto, las formas de onda y los decks completos (hot cues, loops, mixer), parejos: A a la
-  izquierda y B a la derecha. **Abajo, la lista del setlist**, una fila por tema (título, artista,
+  el piloto y las formas de onda. Debajo, los decks completos (hot cues, loops, pitch), parejos: A a
+  la izquierda y B a la derecha, y **en el medio el mixer**: por canal TRIM, HI, MID y LOW (cada uno
+  con KILL), FILTER, CUE de auriculares y fader; entre los dos canales el MASTER, los auriculares
+  (PHONES y CUE/MST), REC y el engranaje con la salida de audio, la placa y la curva del
+  crossfader. **Abajo, la lista del setlist**, una fila por tema (título, artista,
   BPM, tono, tiempo, capa, energía, entrada–salida), para elegir con la perilla BROWSE y cargar con
   LOAD A/B. Con la biblioteca abierta, la biblioteca ocupa ese lugar. El HUD de bajo se ve con la
   consola cerrada.
@@ -218,7 +221,8 @@ reglas de dj-palooza.
   sacar con la ×.
 - **Preescucha:** el ▶ de cada fila (o el botón de auriculares de arriba con un tema elegido) lo
   hace sonar desde la mitad, sin cargarlo en un deck; la barrita amarilla sirve para moverse. Va
-  por los **auriculares** (en la CONSOLA, salida «split» o placa de 4 canales). Con la salida
+  por los **auriculares** (en la CONSOLA, engranaje del master: salida «split» o placa de 4
+  canales). Con la salida
   Estéreo no hay auriculares, así que solo suena con los decks parados y se corta si arranca uno:
   nunca sale por los parlantes mientras tocás.
 - **Historial y reproducciones:** cada tema que suena en el master al menos 30 segundos queda en

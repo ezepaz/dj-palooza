@@ -181,6 +181,16 @@ temas con el medio beat bien:
       abierta la tablatura queda oculta (en 1080 al 125 % ya no entraba); se ve con la consola cerrada.
       La pantalla del usuario es 1920x1080 al 125 % = 1536x704 px de CSS: ahí entran 6 temas, 15 en
       1920x1080 al 100 %. `tests/e2e/ui.js` lo mide.
+- [x] Mixer en el medio (28/12, el usuario preguntó si estaban TRIM, HI, MID, LOW y CUE de los dos
+      canales «como en el centro de rekordbox»: estaban, pero repartidos al costado de cada deck,
+      chiquitos y no se veían). Ahora `mixer-ui.js` arma `.mx-inner` = deck A | `.mx-center` | deck B,
+      y `.mx-center` = `.mx-chan-a` (TRIM/HI/MID/LOW con KILL, FILTER, CUE, fader) | master |
+      `.mx-chan-b` espejado, a toda la altura: perillas de 32 px y fader de 68 px en la pantalla del
+      usuario. En el deck quedan transporte y pitch. Los ajustes de salida (SALIDA, PLACA, CURVA
+      X-FADER) pasaron a una ventanita que abre el engranaje del master (Esc o clic afuera la cierran):
+      para el CUE en auriculares hace falta salida «split» o placa de 4 canales. Perillas y rieles de
+      los faders con más contraste. Las pruebas de ui.js miden que el mixer esté en el medio, completo,
+      y el engranaje.
 - [x] Grillas corregidas a mano en la biblioteca del usuario (28/12, con su OK, por
       `POST /api/track/<id>`; respaldo antes en `respaldo/library-antes-de-grillas-28-12.db`):
       Rockka - Lost in Akrabah 0,25 / 121 (la de rekordbox), GMJ, Matter - Verticality 0,039 / 121

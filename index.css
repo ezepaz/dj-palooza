@@ -742,11 +742,18 @@ body.vj-mode-active .mixer-panel { display: none !important; }
     min-width: 0;
     padding: 8px 12px;
 }
-.mx-master {
+/* Mixer del centro: canal A, master y canal B */
+.mx-center {
+    display: flex;
+    gap: 12px;
+    min-width: 0;
+    padding: 8px 12px;
     border-left: 1px solid var(--mx-line);
     border-right: 1px solid var(--mx-line);
-    background: rgba(255, 255, 255, 0.015);
+    background: rgba(255, 255, 255, 0.03);
 }
+.mx-center .mx-master { position: relative; padding: 0; }
+.mx-chan { display: flex; gap: 8px; min-height: 0; }
 
 .mx-strip-head {
     display: flex;
@@ -808,18 +815,18 @@ body.vj-mode-active .mixer-panel { display: none !important; }
 }
 .mx-knob-svg { width: 40px; height: 40px; }
 .mx-knob-sm .mx-knob-svg { width: 32px; height: 32px; }
-.mx-knob-track { fill: none; stroke: rgba(255, 255, 255, 0.08); stroke-width: 3; }
+.mx-knob-track { fill: none; stroke: rgba(255, 255, 255, 0.16); stroke-width: 3; }
 .mx-knob-arc { fill: none; stroke: var(--color-accent); stroke-width: 3; stroke-linecap: round; }
-.mx-strip-a .mx-knob-arc { stroke: var(--color-deck-a); }
-.mx-strip-b .mx-knob-arc { stroke: var(--color-deck-b); }
-.mx-knob-cap { fill: var(--mx-knob); stroke: rgba(255, 255, 255, 0.12); }
+.mx-strip-a .mx-knob-arc, .mx-chan-a .mx-knob-arc { stroke: var(--color-deck-a); }
+.mx-strip-b .mx-knob-arc, .mx-chan-b .mx-knob-arc { stroke: var(--color-deck-b); }
+.mx-knob-cap { fill: var(--mx-knob); stroke: rgba(255, 255, 255, 0.26); }
 .mx-knob-pointer { stroke: #fff; stroke-width: 2.2; stroke-linecap: round; }
 .mx-knob.dragging .mx-knob-cap { stroke: rgba(255, 255, 255, 0.4); }
 .mx-knob-label { font-size: 0.58rem; color: var(--text-muted); letter-spacing: 0.06em; margin-top: -2px; }
 
 .mx-eq { gap: 2px; }
 .mx-eq-row { display: flex; align-items: center; gap: 4px; }
-.mx-strip-b .mx-eq-row { flex-direction: row-reverse; }
+.mx-strip-b .mx-eq-row, .mx-chan-b .mx-eq-row { flex-direction: row-reverse; }
 
 /* --- Botones --- */
 .mx-btn {
@@ -856,7 +863,7 @@ body.vj-mode-active .mixer-panel { display: none !important; }
     transform: translateX(-50%);
     background: #000;
     border-radius: 2px;
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
 }
 .mx-fader-center {
     position: absolute;
@@ -881,13 +888,13 @@ body.vj-mode-active .mixer-panel { display: none !important; }
     height: 2px;
     background: #fff;
 }
-.mx-strip-a .mx-ch-fader .mx-fader-cap::after { background: var(--color-deck-a); }
-.mx-strip-b .mx-ch-fader .mx-fader-cap::after { background: var(--color-deck-b); }
+.mx-strip-a .mx-ch-fader .mx-fader-cap::after, .mx-chan-a .mx-ch-fader .mx-fader-cap::after { background: var(--color-deck-a); }
+.mx-strip-b .mx-ch-fader .mx-fader-cap::after, .mx-chan-b .mx-ch-fader .mx-fader-cap::after { background: var(--color-deck-b); }
 .mx-pitch-fader { width: 30px; }
 
 .mx-channel { flex: 0 0 auto; }
 .mx-fader-meter { display: flex; gap: 6px; flex: 1; min-height: 0; align-items: stretch; }
-.mx-strip-b .mx-fader-meter { flex-direction: row-reverse; }
+.mx-strip-b .mx-fader-meter, .mx-chan-b .mx-fader-meter { flex-direction: row-reverse; }
 
 /* --- Vúmetros --- */
 .mx-meter {
@@ -907,7 +914,36 @@ body.vj-mode-active .mixer-panel { display: none !important; }
 .mx-master-row { display: flex; gap: 16px; flex: 1; min-height: 0; }
 .mx-master-col { width: 48px; }
 .mx-phones-col { justify-content: flex-start; gap: 10px; }
-.mx-config { align-items: stretch; width: 200px; gap: 7px; }
+/* Ajustes de salida: ventanita que abre el engranaje del master */
+.mx-config {
+    display: none;
+    position: absolute;
+    z-index: 40;
+    left: 50%;
+    bottom: 30px;
+    transform: translateX(-50%);
+    width: 250px;
+    flex-direction: column;
+    gap: 7px;
+    padding: 10px 12px;
+    background: #12121b;
+    border: 1px solid var(--glass-border);
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7);
+}
+.mx-master.cfg-open .mx-config { display: flex; }
+.mx-config-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: var(--text-primary);
+}
+.mx-cfg-close { padding: 1px 6px; }
+.mx-cfg-btn { padding: 3px 7px; }
+.mx-cfg-btn.active { background: var(--color-accent); border-color: var(--color-accent); color: #fff; }
 .mx-field {
     display: flex;
     flex-direction: column;
@@ -1605,7 +1641,7 @@ body.mixer-open .mx-strip-body { grid-area: 2 / 1 / 3 / -1; height: 120px; flex:
 
 /* Transporte del deck: botones de un lado, pads y loops del otro (espejado en B) */
 body.mixer-open .dk-transport {
-    width: auto; flex: 1 1 280px; max-width: 470px; display: grid; grid-template-rows: repeat(4, minmax(0, 1fr));
+    width: auto; flex: 1 1 280px; display: grid; grid-template-rows: repeat(4, minmax(0, 1fr));
     column-gap: 6px; row-gap: 4px; align-items: stretch;
 }
 body.mixer-open .mx-strip-a .dk-transport { grid-template-columns: minmax(124px, 1fr) minmax(150px, 1.2fr); }
@@ -1631,32 +1667,33 @@ body.mixer-open .mx-strip .mx-pitch-fader { grid-column: 1 / -1; min-height: 0; 
 body.mixer-open .mx-strip .mx-range-group { grid-column: 1 / -1; }
 body.mixer-open .mx-strip .mx-keylock, body.mixer-open .mx-strip .mx-reset { padding: 2px 5px; }
 
-/* EQ: perillas más chicas con el nombre al costado */
-body.mixer-open .mx-strip .mx-knob-svg { width: 26px; height: 26px; }
-body.mixer-open .mx-strip .mx-eq { gap: 3px; justify-content: space-between; }
-body.mixer-open .mx-strip-a .mx-eq { align-items: flex-start; }
-body.mixer-open .mx-strip-b .mx-eq { align-items: flex-end; }
-body.mixer-open .mx-strip .mx-eq .mx-knob { flex-direction: row; gap: 3px; }
-body.mixer-open .mx-strip-b .mx-eq .mx-knob { flex-direction: row-reverse; }
-body.mixer-open .mx-strip .mx-eq .mx-knob-label { order: -1; width: 28px; margin: 0; text-align: right; }
-body.mixer-open .mx-strip-b .mx-eq .mx-knob-label { text-align: left; }
-body.mixer-open .mx-strip .mx-kill { padding: 3px 5px; }
+/* --- Mixer del centro, a toda la altura: TRIM, HI, MID y LOW de arriba abajo (nombre del lado de
+   afuera, KILL del de adentro); FILTER, CUE de auriculares y fader junto al master --- */
+body.mixer-open .mx-inner { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+body.mixer-open .mx-center { padding: 6px 10px; }
+body.mixer-open .mx-chan .mx-knob-svg { width: 32px; height: 32px; }
+body.mixer-open .mx-chan .mx-knob-label { font-size: 0.6rem; color: #c4c4d0; }
+body.mixer-open .mx-chan .mx-eq { gap: 2px; justify-content: space-between; }
+body.mixer-open .mx-chan-a .mx-eq { align-items: flex-start; }
+body.mixer-open .mx-chan-b .mx-eq { align-items: flex-end; }
+body.mixer-open .mx-chan .mx-eq .mx-knob { flex-direction: row; gap: 4px; }
+body.mixer-open .mx-chan-b .mx-eq .mx-knob { flex-direction: row-reverse; }
+body.mixer-open .mx-chan .mx-eq .mx-knob-label { order: -1; width: 32px; margin: 0; text-align: right; }
+body.mixer-open .mx-chan-b .mx-eq .mx-knob-label { text-align: left; }
+body.mixer-open .mx-chan .mx-kill { padding: 4px 6px; }
+body.mixer-open .mx-chan .mx-channel { gap: 5px; width: 64px; }
+body.mixer-open .mx-chan .mx-cue { width: 100%; padding: 4px 0; }
+body.mixer-open .mx-chan .mx-fader-meter, body.mixer-open .mx-chan .mx-ch-fader { min-height: 0; }
 
-/* Canal: filtro, CUE de auriculares y fader */
-body.mixer-open .mx-strip .mx-channel { gap: 4px; }
-body.mixer-open .mx-strip .mx-cue { padding: 3px 0; }
-body.mixer-open .mx-strip .mx-fader-meter, body.mixer-open .mx-strip .mx-ch-fader { min-height: 0; }
-
-/* Master */
-body.mixer-open .mx-master { padding: 6px 12px; }
-body.mixer-open .mx-master .mx-strip-head { margin-bottom: 4px; }
-body.mixer-open .mx-master-row { gap: 14px; }
+/* Master: volumen y vúmetro, auriculares, REC y el engranaje de los ajustes de salida */
+body.mixer-open .mx-master { gap: 4px; }
+body.mixer-open .mx-master .mx-strip-head { margin: 0; }
+body.mixer-open .mx-master-row { gap: 12px; justify-content: center; }
 body.mixer-open .mx-master .mx-knob-svg { width: 32px; height: 32px; }
-body.mixer-open .mx-phones-col { gap: 6px; }
-body.mixer-open .mx-config { gap: 3px; }
-body.mixer-open .mx-field { gap: 1px; font-size: 0.5rem; }
-body.mixer-open .mx-field select { padding: 1px 4px; font-size: 0.6rem; }
-body.mixer-open .mx-rec { padding: 3px 10px; }
+body.mixer-open .mx-master-col { width: 44px; }
+body.mixer-open .mx-phones-col { gap: 4px; }
+body.mixer-open .mx-rec-row { margin: 0; gap: 6px; }
+body.mixer-open .mx-rec { padding: 3px 8px; }
 body.mixer-open .mx-rec-time { font-size: 0.75rem; }
 
 /* --- Abajo: la lista de temas --- */

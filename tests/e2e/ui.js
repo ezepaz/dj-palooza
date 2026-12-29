@@ -138,6 +138,31 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     await sleep(600);
     const lay1 = await layout();
     check('consola abierta (1920x1080 al 125 %): lista abajo, 6 temas a la vista, nada cortado', lay1.debajo && lay1.filas >= 6 && lay1.alto <= 30 && lay1.cortados === 0 && lay1.entra, lay1);
+    // El mixer va en el medio, entre los dos decks, con los dos canales completos y a la vista
+    const mix = await ev(() => {
+        const R = e => e.getBoundingClientRect();
+        const c = R(document.querySelector('.mx-center')), a = R(document.querySelector('.mx-strip-a')), b = R(document.querySelector('.mx-strip-b'));
+        const canal = id => {
+            const ch = document.querySelector('.mx-center .mx-chan-' + id);
+            if (!ch) return null;
+            const perillas = [...ch.querySelectorAll('.mx-knob')].map(k => ({ l: k.querySelector('.mx-knob-label').textContent, w: Math.round(R(k.querySelector('.mx-knob-svg')).width) }));
+            const dentro = [...ch.querySelectorAll('.mx-knob, .mx-btn, .mx-fader')].every(e => { const r = R(e); return r.left >= c.left - 1 && r.right <= c.right + 1; });
+            return { perillas: perillas.map(p => p.l).join(' '), chica: Math.min(...perillas.map(p => p.w)), cue: !!ch.querySelector('.mx-cue'), fader: Math.round(R(ch.querySelector('.mx-ch-fader')).height), dentro };
+        };
+        return { enElMedio: c.left >= a.right - 1 && c.right <= b.left + 1, A: canal('a'), B: canal('b') };
+    });
+    const canalOk = c => !!c && ['TRIM', 'HI', 'MID', 'LOW', 'FILTER'].every(n => c.perillas.split(' ').includes(n)) && c.chica >= 30 && c.cue && c.fader >= 60 && c.dentro;
+    check('mixer en el medio: TRIM, HI, MID, LOW, FILTER, CUE y fader de los dos canales, perillas grandes', mix.enElMedio && canalOk(mix.A) && canalOk(mix.B), mix);
+    await page.click('#mx-cfg-btn');
+    await sleep(250);
+    const cfg = await ev(() => {
+        const c = document.querySelector('.mx-config').getBoundingClientRect(), p = document.getElementById('mixer-panel').getBoundingClientRect();
+        return { abierto: document.querySelector('.mx-master').classList.contains('cfg-open'), dentro: c.height > 0 && c.top >= p.top && c.bottom <= p.bottom, salida: !!document.getElementById('mx-output-mode').offsetParent };
+    });
+    await page.keyboard.press('Escape');
+    await sleep(150);
+    const cerrado = await ev(() => !document.querySelector('.mx-master').classList.contains('cfg-open'));
+    check('el engranaje del master abre la salida de audio y Esc la cierra', cfg.abierto && cfg.dentro && cfg.salida && cerrado, Object.assign({ cerrado }, cfg));
     await ev(() => djApp.browse(20));
     await sleep(700);
     const sel = await ev(() => { const l = document.getElementById('setlist-tracks').getBoundingClientRect(), s = document.querySelector('.track-item.selected'); if (!s) return null; const b = s.getBoundingClientRect(); return { tema: +s.dataset.index + 1, visible: b.top >= l.top - 1 && b.bottom <= l.bottom + 1 }; });

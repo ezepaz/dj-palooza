@@ -24,7 +24,7 @@ número exacto.
 | Prueba | Qué cubre |
 |---|---|
 | `smoke.js` | Carga sin internet, setlist, decks, HUD. |
-| `ui.js` | MODO BAJO con ganancias reales, HUD de bajo, hoja para imprimir, VJ, flujo del show, biblioteca, consola abierta con la lista abajo (en 1920x1080 al 125 % y en 1600x1000: nada cortado, BROWSE deja el tema a la vista), atajos. |
+| `ui.js` | MODO BAJO con ganancias reales, HUD de bajo, hoja para imprimir, VJ, flujo del show, biblioteca, consola abierta con la lista abajo (en 1920x1080 al 125 % y en 1600x1000: nada cortado, BROWSE deja el tema a la vista), mixer en el medio con los dos canales completos y el engranaje de la salida de audio, atajos. |
 | `midi.js` | WeGO3 simulado: cada control, luces, toma suave, jog. |
 | `pilot.js` | Piloto: mezcla por frase (entrada, fase, graves), EXTENDER sin cortes, SALTAR, MEZCLAR YA, control manual, ECO. |
 | `learn.js` | Mezcla a mano por MIDI → se aprende → el piloto la repite igual; tomar el control, PROBAR, olvidar. `node learn.js 4 solo-aprender` hace solo la primera parte. |

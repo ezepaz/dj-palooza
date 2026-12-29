@@ -223,7 +223,6 @@
             eqCol.appendChild(div('mx-eq-row', [k.el, kill]));
             controls.push({ read: () => { if (!st()) return; k.set(st()[band], false); kill.classList.toggle('active', st()[killKey]); } });
         });
-        body.appendChild(eqCol);
 
         // --- Columna filtro + cue + fader ---
         const chCol = div('mx-col mx-channel');
@@ -239,7 +238,6 @@
         const fader = makeFader({ value: 1, def: 1, onChange: v => { if (D()) { D().setFader(v); if (window.updateDeckVolumes) window.updateDeckVolumes(); } }, className: 'mx-ch-fader', midiId: `${id}.fader`, midiLabel: `Deck ${id} · Fader de canal` });
         chCol.appendChild(div('mx-fader-meter', [meter.el, fader.el]));
         controls.push({ read: () => st() && fader.set(st().fader, false) });
-        body.appendChild(chCol);
 
         // --- Columna tempo ---
         const tCol = div('mx-col mx-tempo');
@@ -263,12 +261,12 @@
         tCol.appendChild(reset);
         body.appendChild(tCol);
 
-        // Pitch del lado de afuera, fader de canal junto al master
-        body.innerHTML = '';
-        (id === 'A' ? [tCol, eqCol, chCol] : [chCol, eqCol, tCol]).forEach(c => body.appendChild(c));
+        // El pitch queda en el deck; el canal (TRIM, EQ, filtro, CUE y fader) va al mixer del centro,
+        // con el fader del lado del master
+        const chan = div(`mx-chan mx-chan-${id.toLowerCase()}`, id === 'A' ? [eqCol, chCol] : [chCol, eqCol]);
 
         strip.appendChild(body);
-        return { el: strip, meter, head, body };
+        return { el: strip, meter, head, body, chan };
     }
 
     // -------------------------------------------------------------------------
@@ -293,9 +291,22 @@
         controls.push({ read: () => { hp.set(engine.state.headphones, false); mix.set(engine.state.cueMix, false); } });
         row.appendChild(div('mx-col mx-phones-col', [hp.el, mix.el]));
 
-        // Ruteo / grabación
-        const cfg = div('mx-col mx-config');
+        m.appendChild(row);
+
+        // Grabación y botón de los ajustes de salida
+        const foot = div('mx-rec-row');
+        foot.innerHTML = `
+            <button type="button" class="mx-btn mx-rec" id="mx-rec"><i class="fa-solid fa-circle"></i> REC</button>
+            <span class="mx-rec-time" id="mx-rec-time">00:00</span>
+            <button type="button" class="mx-btn mx-cfg-btn" id="mx-cfg-btn" title="Salida de audio, placa y curva del crossfader" aria-expanded="false"><i class="fa-solid fa-gear"></i></button>`;
+        m.appendChild(foot);
+
+        // Ajustes de salida: se abren con el engranaje (no se tocan durante el show)
+        const cfg = div('mx-config');
         cfg.innerHTML = `
+            <div class="mx-config-head">SALIDA DE AUDIO
+                <button type="button" class="mx-btn mx-cfg-close" title="Cerrar (Esc)"><i class="fa-solid fa-xmark"></i></button>
+            </div>
             <label class="mx-field">SALIDA
                 <select id="mx-output-mode">
                     <option value="stereo">Estéreo (sin cue)</option>
@@ -312,13 +323,24 @@
                     <option value="sharp">Corte (scratch)</option>
                     <option value="linear">Lineal</option>
                 </select>
-            </label>
-            <div class="mx-rec-row">
-                <button type="button" class="mx-btn mx-rec" id="mx-rec"><i class="fa-solid fa-circle"></i> REC</button>
-                <span class="mx-rec-time" id="mx-rec-time">00:00</span>
-            </div>`;
-        row.appendChild(cfg);
-        m.appendChild(row);
+            </label>`;
+        m.appendChild(cfg);
+
+        const cfgBtn = foot.querySelector('#mx-cfg-btn');
+        const setCfg = open => {
+            m.classList.toggle('cfg-open', open);
+            cfgBtn.classList.toggle('active', open);
+            cfgBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) refreshDevices();
+        };
+        cfgBtn.addEventListener('click', () => setCfg(!m.classList.contains('cfg-open')));
+        cfg.querySelector('.mx-cfg-close').addEventListener('click', () => setCfg(false));
+        document.addEventListener('pointerdown', e => {
+            if (m.classList.contains('cfg-open') && !cfg.contains(e.target) && !cfgBtn.contains(e.target)) setCfg(false);
+        });
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && m.classList.contains('cfg-open')) setCfg(false);
+        });
 
         const modeSel = cfg.querySelector('#mx-output-mode');
         const devSel = cfg.querySelector('#mx-output-device');
@@ -338,7 +360,7 @@
         devSel.addEventListener('focus', refreshDevices);
         controls.push({ read: () => { modeSel.value = engine.state.outputMode; curveSel.value = engine.state.xfaderCurve; } });
 
-        cfg.querySelector('#mx-rec').addEventListener('click', toggleRecording);
+        foot.querySelector('#mx-rec').addEventListener('click', toggleRecording);
 
         return { el: m, meterL, meterR };
     }
@@ -438,10 +460,12 @@
         const a = buildDeckStrip('A');
         const master = buildMasterSection();
         const b = buildDeckStrip('B');
-        const inner = div('mx-inner', [a.el, master.el, b.el]);
+        // Mixer en el centro: canal A, master y canal B, entre los dos decks
+        const center = div('mx-center', [a.chan, master.el, b.chan]);
+        const inner = div('mx-inner', [a.el, center, b.el]);
         host.appendChild(inner);
         meters = { A: a.meter, B: b.meter, L: master.meterL, R: master.meterR };
-        window.djMixerParts = { host, inner, strips: { A: a, B: b }, master };
+        window.djMixerParts = { host, inner, strips: { A: a, B: b }, master, center };
 
         const toggle = document.getElementById('btn-mixer-toggle');
         const setOpen = open => {
