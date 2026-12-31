@@ -1,6 +1,7 @@
 // Decks como en cabina: CUE que se mantiene apretado (mouse, teclado y WeGO3), CUE + PLAY,
-// RELOOP, SLIP, salto de 1 beat, medidor de fase, editor de grilla (y que se guarde), y que recargar la
-// biblioteca no borre el loop ni el punto de CUE.
+// RELOOP, SLIP, salto de 1 beat, medidor de fase, editor de grilla (y que se guarde), que recargar la
+// biblioteca no borre el loop ni el punto de CUE, y que un tema cargado en un deck con el tempo cambiado
+// suene a ese tempo.
 const puppeteer = require('puppeteer-core');
 const path = require('path');
 const { BASE, CHROME } = require('./env');
@@ -230,6 +231,49 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     const h0 = await ev(async () => (await (await fetch('api/history')).json()).history[0]);
     check('30 s sonando en el master: queda en el historial', logged && h0.trackId === libA && h0.deck === 'A', h0);
     await ev(() => { if (djDecks.isPlaying('A')) djDecks.togglePlay('A'); });
+
+    // ---------------- tempo: cargar otro tema en un deck con el tempo cambiado. El tema nuevo va a ese
+    // tempo, el que muestra la pantalla (antes el reproductor volvía a 1 y la pantalla seguía en +2 %)
+    const lt = await ev(() => {
+        if (djDecks.isPlaying('B')) djDecks.togglePlay('B');
+        const ed = djEngine.deck('B');
+        ed.setPitchRange(8);
+        ed.setPitch(0.25); // +2 %
+        const on = [djDecks.D.A.libId, djDecks.D.B.libId];
+        const lib = djLibrary.all().find(l => l.stems && !l.missing && !on.includes(l.id) && (l.duration || 0) > 60);
+        const r = lib ? djApp.loadLibraryTrack(lib, 'B') : null;
+        return { title: lib && lib.title, ok: !!(r && r.ok), before: document.getElementById('local-player-b').playbackRate };
+    });
+    const ltLoaded = lt.ok && await waitFor(title => {
+        const t = djApp.deckTrack('B'), el = document.getElementById('local-player-b');
+        return t && t.title === title && el.readyState >= 1 && djDecks.D.B.track === t;
+    }, 15000, lt.title);
+    await sleep(600);
+    const lr = await ev(() => {
+        const el = document.getElementById('local-player-b'), ed = djEngine.deck('B');
+        return { rate: el.playbackRate, deck: ed.getRate(), keylock: ed.state.keylock, pp: el.preservesPitch, shown: document.getElementById('mx-pitch-B').textContent, stems: el.dataset.stems };
+    });
+    check('tempo en +2 % y cargar otro tema: el reproductor va a 1,02, como dice la pantalla',
+        ltLoaded && Math.abs(lr.rate - 1.02) < 0.0005 && Math.abs(lr.deck - 1.02) < 0.0005 && lr.shown === '+2.0%' && lr.pp === lr.keylock, { ...lt, ...lr });
+    const sp = await ev(async () => {
+        const el = document.getElementById('local-player-b');
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        djDecks.togglePlay('B');
+        const c0 = el.currentTime, t0 = performance.now();
+        while (performance.now() - t0 < 4000 && !(el.currentTime > c0 + 0.15)) await wait(50); // que arranque de verdad
+        await wait(300);
+        const xs = [], ys = [];
+        for (let i = 0; i < 30; i++) { xs.push(performance.now() / 1000); ys.push(el.currentTime); await wait(100); }
+        djDecks.togglePlay('B');
+        const n = xs.length, mx = xs.reduce((a, b) => a + b) / n, my = ys.reduce((a, b) => a + b) / n;
+        let sxy = 0, sxx = 0;
+        for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; }
+        return { speed: +(sxy / sxx).toFixed(4), rate: el.playbackRate };
+    });
+    check('...y suena a ese tempo de verdad (medido)', Math.abs(sp.speed - 1.02) < 0.008, sp);
+    await ev(() => djEngine.deck('B').setPitch(0));
+    const r0 = await ev(() => document.getElementById('local-player-b').playbackRate);
+    check('0 % lo vuelve al tempo original', Math.abs(r0 - 1) < 0.0001, r0);
 
     check('sin errores en la página', errors.length === 0, errors.slice(0, 5));
     console.log(fails ? `${fails} FALLAS` : 'TODO OK');

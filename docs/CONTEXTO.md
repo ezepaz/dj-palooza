@@ -230,15 +230,25 @@ temas con el medio beat bien:
       llama a `reloadBlind`: pasa al audio de stems (`openSource`, que arranca en la posición aunque le
       den PLAY mientras carga) y lo deja en la entrada con la grilla verdadera, salvo que el usuario lo
       haya movido (posición o CUE: se respetan). Cambiar el `src` vuelve `playbackRate` a 1 en Chrome
-      (medido), así que repone el tempo del deck. Si el deck ya sonaba no se corta: el evento `pause`
-      lo reintenta 700 ms después (no con el CUE mantenido). PLAY general apretado durante la espera
-      ya no carga a ciegas: avisa «CARGANDO» y arranca en `loadInitialDecks` (`playWhenLoaded`).
+      (medido): el tempo del deck lo repone `applySource` (ver el punto siguiente). Si el deck ya
+      sonaba no se corta: el evento `pause` lo reintenta 700 ms después (no con el CUE mantenido).
+      PLAY general apretado durante la espera ya no carga a ciegas: avisa «CARGANDO» y arranca en
+      `loadInitialDecks` (`playWhenLoaded`).
       Prueba nueva `tests/e2e/arranque.js` (biblioteca demorada por intercepción, 20 controles).
-- [ ] Pendiente (encontrado el 31/12, ya pasaba antes): al cargar otro tema en un deck, Chrome vuelve
-      `playbackRate` a 1 pero `engine.deck(id).state.pitch` queda como estaba: el tema nuevo suena a su
-      tempo original y la pantalla (pitch, BPM) muestra el tempo anterior (medido: +2 % en pantalla,
-      1,00 en el reproductor). Arreglo probable: reponer `ed.playAt(ed.getRate())` en `openSource`, como
-      hace `reloadBlind`, y correr pilot, learn y diag (el piloto fija el tempo en cada mezcla).
+- [x] Tempo al cargar otro tema (31/12, encontrado al hacer el arranque lento; ya pasaba antes): al
+      cargar otro tema en un deck, `load()` vuelve `playbackRate` a 1 (Chrome lo hace en el momento,
+      dentro de `load()`) pero `engine.deck(id).state.pitch` quedaba como estaba: el tema nuevo sonaba
+      a su tempo original y la pantalla (pitch, BPM) mostraba el anterior (medido: +2 % en pantalla,
+      1,00 en el reproductor). Ahora `applySource` (`app.js`), justo después de `load()`, repone
+      `ed.playAt(ed.getRate())`: el tema nuevo va al tempo del deck, como el pitch de un CDJ, que queda
+      donde lo dejaste (0 % lo vuelve al original). Sin evento `change` (no es un movimiento tuyo: no
+      lo graba el aprendizaje de mezclas). La velocidad puesta después de `load()` se mantiene hasta
+      que carga y al sonar, y `preservesPitch` (keylock) sobrevive al cambio de `src` (medido). Vale
+      para todo lo que carga un tema (setlist, biblioteca, LOAD del controlador, el cambio a stems del
+      arranque lento y la vuelta al original si el de stems no abre). El piloto igual fija el tempo
+      del que entra en cada mezcla. `tests/e2e/deck.js` suma 3 controles: +2 % y cargar otro tema
+      (reproductor 1,02 como la pantalla, keylock igual), velocidad medida mientras suena (1,0201; con
+      el código viejo daba 1,00) y 0 % lo vuelve a 1.
 - [ ] Ideas de interfaz sugeridas el 29/12 que quedaron para después: nombres HOT CUE / LOOP / SALTO
       sobre cada grupo de botones y el tamaño del salto junto a ‹ ›; pestañas SETLIST / BIBLIOTECA / PLAYLISTS / HISTORIAL
       en la lista de abajo (lo que se carga de afuera del setlist entra como próximo); arrastrar un tema
@@ -265,4 +275,12 @@ temas con el medio beat bien:
       «Arranque lento»), la preescucha del CUE en deck.js y el carril del crossfader en learn.js
       (29 puntos). Con la versión anterior fallaba igual (prueba A/B) y con la compu tranquila pasa
       todo. Si learn.js falla a la mitad, deja una mezcla en la base de prueba: reiniciar
-      `servidor.js` (copia nueva) antes de volver a correrla.
+      `servidor.js` (copia nueva) antes de volver a correrla. Otra vez el 31/12 a la noche, con el
+      arreglo del tempo (el Chrome del usuario usaba más de dos de los cuatro núcleos): además de esas
+      dos, fallaron 3 controles de tiempos de `arranque.js` (la página tardaba tanto que la biblioteca
+      demorada 5 s llegaba antes de la carga a ciegas; el motor de audio casi no avanzaba en los
+      primeros segundos, así que las ganancias del bajo separado no llegaban a su valor; y la
+      demorada 1,5 s llegaba después de los 2,5 s de espera). Prueba A/B con la misma carga
+      (arranque, deck y learn): las mismas fallas con el código anterior. Idea: que `arranque.js`
+      espere a que el audio ande antes de medir, y que avise «compu cargada» en vez de fallar cuando
+      la demora no fue la que buscaba.

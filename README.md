@@ -73,6 +73,8 @@ Funcionan como cualquier equipo de cabina:
   como si nunca hubieras loopeado. Vale para los loops de los botones y del controlador; los del
   piloto (EXTENDER) no lo usan.
 - **SALTO:** tamaño del salto de los botones ‹ ›: 1 o 2 beats, o de 1 a 32 compases.
+- **Tempo (pitch):** queda donde lo dejaste aunque cargues otro tema, como en un CDJ: el tema nuevo
+  suena a ese tempo, el que dice la pantalla. **0%** lo vuelve al tempo original del tema.
 - **FASE:** la rayita entre las dos formas de onda y el número de la barra de arriba muestran cuánto
   se adelanta (+) o se atrasa (−) el beat del otro deck contra el que está al aire. Verde: juntos
   (menos de 10 ms). Si el 1 de los compases no coincide, lo avisa («el 1 a +1 beat»).

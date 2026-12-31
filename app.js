@@ -267,12 +267,16 @@
 
     function applySource(id, src) {
         const el = players[id];
+        const ed = engine && engine.ready ? engine.deck(id) : null;
         el.dataset.stems = src.stems ? '1' : '0';
         el.dataset.stemsGain = String(src.gain || 1);
-        if (engine && engine.ready && engine.deck(id)) engine.deck(id).setStems(src.stems, src.gain);
+        if (ed) ed.setStems(src.stems, src.gain);
         deckSrc[id] = src.url;
         el.src = src.url;
         el.load();
+        // load() vuelve la velocidad del reproductor a 1: el tema nuevo va al tempo del deck (el que
+        // muestra la pantalla), como el pitch de un CDJ, que queda donde lo dejaste
+        if (ed) ed.playAt(ed.getRate());
     }
 
     // Pone el audio en el deck y espera a que se pueda usar. startAt: dónde arranca si le dan PLAY
@@ -349,9 +353,6 @@
             const ok = await openSource(id, t, src, target);
             if (deckLoaded[id] !== t) return;
             if (!ok) { status(`NO SE PUDO ABRIR "${t.title}"`); return; }
-            // Cambiar el audio vuelve la velocidad del reproductor a 1: se repone el tempo del deck
-            const ed = engine && engine.ready && engine.deck(id);
-            if (ed) ed.playAt(ed.getRate());
         }
         if (dd) dd.cuePoint = cue;
         if (!isDeckPlaying(id)) { if (D()) D().seek(id, target); else el.currentTime = target; }
