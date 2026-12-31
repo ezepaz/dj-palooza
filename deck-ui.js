@@ -1430,7 +1430,8 @@
             seek(id, ((e.clientX - r.left) / r.width) * dur);
         });
 
-        // Columna de transporte (lado de afuera)
+        // Controles del deck, del lado de afuera hacia el mixer: CUE y PLAY grandes (CUE arriba, como en
+        // las bandejas); SYNC y nudge, IN/OUT y saltos, eco y reverb; y los pads y loops
         const col = document.createElement('div');
         col.className = 'mx-col dk-transport';
         const play = btn('<i class="fa-solid fa-play"></i>', 'dk-play', `Play/pausa deck ${id}`, `${id}.play`, `Deck ${id} · Play/Pausa`);
@@ -1446,8 +1447,8 @@
             b.addEventListener('pointerdown', () => nudgeStart(id, dir));
             ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => nudgeEnd(id)));
         });
-        const row1 = document.createElement('div'); row1.className = 'dk-row';
-        row1.append(cue, play);
+        const big = document.createElement('div'); big.className = 'dk-big';
+        big.append(cue, play);
         const row2 = document.createElement('div'); row2.className = 'dk-row';
         row2.append(sync, nl, nr);
 
@@ -1497,7 +1498,9 @@
         rev.addEventListener('click', () => toggleReverb(id));
         fx.append(echo, rev);
 
-        col.append(row1, row2, pads, loops, lio, fx);
+        const btns = document.createElement('div'); btns.className = 'dk-btns';
+        btns.append(row2, lio, fx);
+        col.append(big, btns, pads, loops);
         if (id === 'A') strip.body.insertBefore(col, strip.body.firstChild);
         else strip.body.appendChild(col);
         Object.assign(d.ui, { play, cue, sync, pads, loops, lin, echo, rev, exit });
@@ -1523,6 +1526,8 @@
             if (d.ui.play.innerHTML !== icon) d.ui.play.innerHTML = icon;
             d.ui.sync.classList.toggle('active', d.sync);
             d.ui.cue.classList.toggle('active', !!d.cueHold);
+            // Como la luz del controlador: CUE prendido con el deck parado y un tema cargado
+            d.ui.cue.classList.toggle('lit', !playing && hasTrack(id));
             const exitTxt = d.loop || !d.lastLoop ? 'EXIT' : 'RELOOP';
             if (d.ui.exit && d.ui.exit.textContent !== exitTxt) d.ui.exit.textContent = exitTxt;
             Array.from(d.ui.loops.querySelectorAll('.dk-loop')).forEach(l =>

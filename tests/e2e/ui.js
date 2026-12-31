@@ -163,6 +163,32 @@ const check = (name, ok, extra) => { console.log(`${ok ? 'OK  ' : 'FALLA'} ${nam
     }));
     check('cada deck dice qué tiene: título, artista, estado y el tiempo que falta en grande (sin «60» en los segundos)',
         cab.every(c => c.titulo && c.artista && c.estado && c.grande && /^-\d\d:[0-5]\d\.\d$/.test(c.tiempo)) && cab[0].estado === 'AL AIRE', cab);
+    // CUE y PLAY grandes en cada deck, del lado de afuera y CUE arriba de PLAY. Se prenden como en el
+    // controlador (PLAY en verde mientras suena, CUE con el deck parado y listo) y PLAY arranca y para el deck
+    const grandes = () => ev(() => ['A', 'B'].map(id => {
+        const s = document.querySelector('.mx-strip-' + id.toLowerCase()), R = c => s.querySelector(c).getBoundingClientRect();
+        const cue = R('.dk-cue'), play = R('.dk-play'), pad = R('.dk-pad'), tr = R('.dk-transport'), sync = R('.dk-sync');
+        const area = r => r.width * r.height;
+        return {
+            id, cue: [Math.round(cue.width), Math.round(cue.height)], play: [Math.round(play.width), Math.round(play.height)], pad: [Math.round(pad.width), Math.round(pad.height)],
+            grandes: Math.min(cue.height, play.height) >= 1.8 * pad.height && Math.min(area(cue), area(play)) >= 2.5 * area(pad),
+            cueArriba: cue.bottom <= play.top + 1 && Math.abs(cue.left - play.left) < 1, abajo: Math.abs(play.bottom - tr.bottom) < 2,
+            afuera: id === 'A' ? Math.abs(cue.left - tr.left) < 2 && cue.right <= sync.left : Math.abs(cue.right - tr.right) < 2 && cue.left >= sync.right,
+            luzCue: s.querySelector('.dk-cue').classList.contains('lit'), luzPlay: s.querySelector('.dk-play').classList.contains('active'), suena: djDecks.isPlaying(id),
+            centro: { x: (play.left + play.right) / 2, y: (play.top + play.bottom) / 2 },
+        };
+    }));
+    const tp0 = await grandes();
+    const luces = (t, id, suena) => { const d = t.find(x => x.id === id); return d.suena === suena && d.luzPlay === suena && d.luzCue === !suena; };
+    await page.mouse.click(tp0[1].centro.x, tp0[1].centro.y);
+    const tpOn = await waitFor(() => djDecks.isPlaying('B') && document.querySelector('.mx-strip-b .dk-play').classList.contains('active'), 3000);
+    const tp1 = await grandes();
+    await page.mouse.click(tp0[1].centro.x, tp0[1].centro.y);
+    const tpOff = await waitFor(() => !djDecks.isPlaying('B') && document.querySelector('.mx-strip-b .dk-cue').classList.contains('lit'), 3000);
+    check('CUE y PLAY grandes en cada deck (del lado de afuera, CUE arriba de PLAY), con luces como el controlador, y PLAY arranca y para el deck',
+        tp0.every(t => t.grandes && t.cueArriba && t.abajo && t.afuera) && luces(tp0, 'A', true) && luces(tp0, 'B', false)
+        && tpOn && luces(tp1, 'B', true) && luces(tp1, 'A', true) && tpOff,
+        { tp0: tp0.map(({ centro, ...t }) => t), clic: { tpOn, tpOff, B: tp1[1] && { suena: tp1[1].suena, luzPlay: tp1[1].luzPlay, luzCue: tp1[1].luzCue } } });
     // El crossfader va abajo del mixer, entre los dos faders de canal, y mueve el motor
     const xfm = await ev(async () => {
         const R = e => e.getBoundingClientRect();

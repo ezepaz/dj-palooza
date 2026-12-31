@@ -39,7 +39,8 @@ Abrí `http://localhost:8000` en **Chrome o Edge**. El audio arranca con el prim
   de onda. Después los decks completos, parejos: A a la izquierda y B a la derecha. **Cada deck dice
   qué tiene:** título, artista, si está AL AIRE, es el PRÓXIMO o está ENTRANDO, el **tiempo que
   falta en grande** (titila en rojo los últimos 30 segundos), tonalidad, BPM y pitch, la vista
-  general del tema a lo ancho y sus controles (hot cues, loops, pitch). **En el medio el mixer**:
+  general del tema a lo ancho y sus controles: **CUE y PLAY grandes** del lado de afuera (CUE arriba
+  de PLAY), SYNC, loops, hot cues y pitch. **En el medio el mixer**:
   por canal TRIM, HI, MID y LOW (cada uno con KILL), FILTER, CUE de auriculares y fader; entre los
   dos canales el MASTER, los auriculares (PHONES y CUE/MST), REC y el engranaje con la salida de
   audio, la placa y la curva del crossfader; y **el crossfader abajo, entre los dos faders**, como en
@@ -54,6 +55,9 @@ Abrí `http://localhost:8000` en **Chrome o Edge**. El audio arranca con el prim
 
 Funcionan como cualquier equipo de cabina:
 
+- **CUE y PLAY grandes**, en el borde de afuera de cada deck (A a la izquierda, B a la derecha), CUE
+  arriba de PLAY. Se prenden como en el controlador: PLAY en verde mientras suena, CUE en naranja
+  con el deck parado y listo.
 - **CUE:** sonando, vuelve al punto de CUE y para. Parado en el punto, **suena mientras lo
   mantenés apretado** y al soltar vuelve; si mientras lo tenés apretado le das PLAY, sigue sonando.
   Parado en otro lado, marca ahí el punto (al beat, con quantize). Igual con el mouse, con las

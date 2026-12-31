@@ -1103,6 +1103,15 @@ body.mixer-open .mixer-panel { display: flex; }
 .mx-deck-key { color: #facc15; font-weight: 700; min-width: 30px; }
 
 .dk-transport { width: 152px; gap: 5px; }
+/* CUE y PLAY grandes, uno arriba del otro (CUE arriba, como en las bandejas). Se prenden como en el
+   controlador: PLAY en verde mientras suena, CUE en naranja con el deck parado y listo */
+.dk-big { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.dk-big .mx-btn { flex: 1; padding: 0; border-width: 2px; border-radius: 8px; font-size: 0.95rem; }
+.dk-big .dk-play { color: #22c55e; font-size: 1.15rem; }
+.dk-big .dk-play.active { background: #22c55e; border-color: #22c55e; color: #000; box-shadow: 0 0 12px rgba(34, 197, 94, 0.45); }
+.dk-big .dk-cue.lit { border-color: #f59e0b; background: rgba(245, 158, 11, 0.14); box-shadow: 0 0 10px rgba(245, 158, 11, 0.35); }
+.dk-btns { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.dk-btns > .dk-row { flex: 1; min-height: 0; }
 .dk-row { display: flex; gap: 4px; width: 100%; }
 .dk-row .mx-btn { flex: 1; padding: 7px 0; font-size: 0.7rem; }
 .dk-play.active { background: #22c55e; border-color: #22c55e; color: #000; }
@@ -1675,21 +1684,20 @@ body.mixer-open .mx-strip-b .mx-deck-artist { grid-area: 2 / 4; text-align: righ
 body.mixer-open .mx-strip-b .mx-deck-role { grid-area: 2 / 5; }
 body.mixer-open .mx-strip-body { grid-area: 4 / 1 / 5 / -1; height: 120px; flex: none; gap: 10px; }
 
-/* Transporte del deck: botones de un lado, pads y loops del otro (espejado en B) */
+/* Controles del deck, del lado de afuera hacia el mixer: CUE y PLAY grandes a toda la altura, después
+   SYNC y nudge, IN/OUT y saltos, eco y reverb, y al final los pads y los loops (espejado en B) */
 body.mixer-open .dk-transport {
-    width: auto; flex: 1 1 280px; display: grid; grid-template-rows: repeat(4, minmax(0, 1fr));
+    width: auto; flex: 1 1 300px; display: grid; grid-template-rows: repeat(4, minmax(0, 1fr));
     column-gap: 6px; row-gap: 4px; align-items: stretch;
 }
-body.mixer-open .mx-strip-a .dk-transport { grid-template-columns: minmax(124px, 1fr) minmax(150px, 1.2fr); }
-body.mixer-open .mx-strip-b .dk-transport { grid-template-columns: minmax(150px, 1.2fr) minmax(124px, 1fr); }
-body.mixer-open .mx-strip-a .dk-transport > .dk-row { grid-column: 1; }
-body.mixer-open .mx-strip-b .dk-transport > .dk-row { grid-column: 2; }
-body.mixer-open .mx-strip-a .dk-transport > .dk-pads, body.mixer-open .mx-strip-a .dk-transport > .dk-loops { grid-column: 2; }
+body.mixer-open .mx-strip-a .dk-transport { grid-template-columns: minmax(56px, 0.5fr) minmax(110px, 1fr) minmax(136px, 1.25fr); }
+body.mixer-open .mx-strip-b .dk-transport { grid-template-columns: minmax(136px, 1.25fr) minmax(110px, 1fr) minmax(56px, 0.5fr); }
+body.mixer-open .dk-transport > .dk-big, body.mixer-open .dk-transport > .dk-btns { grid-row: 1 / 5; min-height: 0; }
+body.mixer-open .mx-strip-a .dk-transport > .dk-big { grid-column: 1; }
+body.mixer-open .mx-strip-b .dk-transport > .dk-big { grid-column: 3; }
+body.mixer-open .dk-transport > .dk-btns { grid-column: 2; }
+body.mixer-open .mx-strip-a .dk-transport > .dk-pads, body.mixer-open .mx-strip-a .dk-transport > .dk-loops { grid-column: 3; }
 body.mixer-open .mx-strip-b .dk-transport > .dk-pads, body.mixer-open .mx-strip-b .dk-transport > .dk-loops { grid-column: 1; }
-body.mixer-open .dk-transport > .dk-row:nth-child(1) { grid-row: 1; }
-body.mixer-open .dk-transport > .dk-row:nth-child(2) { grid-row: 2; }
-body.mixer-open .dk-transport > .dk-loopio { grid-row: 3; }
-body.mixer-open .dk-transport > .dk-fx { grid-row: 4; }
 body.mixer-open .dk-transport > .dk-pads { grid-row: 1 / 3; grid-template-rows: repeat(2, minmax(0, 1fr)); }
 body.mixer-open .dk-transport > .dk-loops { grid-row: 3 / 5; grid-template-rows: repeat(2, minmax(0, 1fr)); }
 body.mixer-open .dk-transport .mx-btn { padding: 0 2px; min-height: 0; }

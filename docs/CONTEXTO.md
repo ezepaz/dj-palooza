@@ -211,9 +211,19 @@ temas con el medio beat bien:
       llevaron las cabeceras de los decks). En 1366 de ancho la línea de arriba se parte en dos.
       `tests/e2e/ui.js` lo mide: cabeceras, crossfader en el mixer (y de vuelta arriba con la consola
       cerrada), una sola línea arriba y 7 temas a la vista.
-- [ ] Ideas de interfaz sugeridas el 29/12 que quedaron para después: CUE y PLAY grandes abajo a la
-      izquierda de cada deck (como en las CDJ); nombres HOT CUE / LOOP / SALTO sobre cada grupo de
-      botones y el tamaño del salto junto a ‹ ›; pestañas SETLIST / BIBLIOTECA / PLAYLISTS / HISTORIAL
+- [x] CUE y PLAY grandes en cada deck (31/12, el usuario lo pidió de la lista de ideas). En
+      `deck-ui.js` CUE y PLAY van juntos en `.dk-big` (CUE arriba de PLAY, como en las bandejas) y
+      SYNC/nudge, IN/OUT/saltos y ECO/REV en `.dk-btns`, tres renglones más altos. En la consola el
+      `.dk-transport` es una grilla de 3 columnas: `.dk-big` a toda la altura del lado de afuera,
+      `.dk-btns` y pads/loops hacia el mixer (espejado en B). Luces como las del WeGO3
+      (`controller.js`): PLAY en verde mientras suena (`.active`) y CUE en naranja con el deck parado
+      y un tema cargado (`.lit`, de `updateButtons`); mientras se mantiene CUE, naranja lleno
+      (`.active`). En la pantalla del usuario (1536x704) CUE y PLAY miden 65x54 px (antes 80x22), los
+      pads 38x25 (antes 48x25) y la lista sigue en 7 temas; en 1920x940 100x58 px y 16 temas, en
+      1366x650 56x54 px, todo a la vista (el pitch queda más angosto, como antes). `tests/e2e/ui.js`
+      mide tamaño, lugar y luces, y hace clic en PLAY del deck B para arrancarlo y pararlo.
+- [ ] Ideas de interfaz sugeridas el 29/12 que quedaron para después: nombres HOT CUE / LOOP / SALTO
+      sobre cada grupo de botones y el tamaño del salto junto a ‹ ›; pestañas SETLIST / BIBLIOTECA / PLAYLISTS / HISTORIAL
       en la lista de abajo (lo que se carga de afuera del setlist entra como próximo); arrastrar un tema
       a un deck para cargarlo («Arrastrá un tema acá» en el deck vacío); puntito de compatibilidad en
       cada fila del setlist; la hora real arriba; un «?» con los atajos de teclado. Lo que no se copia
@@ -232,3 +242,11 @@ temas con el medio beat bien:
       calza; Running Out no tiene cue A (ya era así antes del 28/12).
 - [ ] Pendiente: slip para hot cues, loops de menos de 1 beat, BPM variable en el motor, MP3 con
       encabezado LAME (ver «Datos de rekordbox»).
+- [ ] Pendiente: con la compu muy cargada (31/12: el Chrome del usuario usaba más de un núcleo) la
+      página tardó de 10 a 40 s en cargar y fallaron pruebas de tiempos: MODO BAJO al arrancar en
+      ui.js (si la biblioteca llega después de los 2,5 s que espera `loadInitialDecks`, el deck A se
+      carga sin stems y no se recarga cuando llega: `onLibraryLoaded` solo refresca el análisis), la
+      preescucha del CUE en deck.js y el carril del crossfader en learn.js (29 puntos). Con la versión
+      anterior fallaba igual (prueba A/B) y con la compu tranquila pasa todo. Si learn.js falla a la
+      mitad, deja una mezcla en la base de prueba: reiniciar `servidor.js` (copia nueva) antes de
+      volver a correrla.
