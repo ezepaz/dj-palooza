@@ -20,6 +20,10 @@ Abrí `http://localhost:8000` en **Chrome o Edge**. El audio arranca con el prim
   *Reintentar* en el monitor (clic en el indicador del controlador, arriba).
 - **Sin internet:** tipografías e íconos vienen en `vendor/`; la página no pide nada afuera.
 - **Ventana minimizada o tapada:** el audio, el piloto, los loops y SYNC siguen andando.
+- **Arranque lento:** si la compu está ocupada y la biblioteca tarda en llegar, los decks cargan
+  igual y se acomodan solos cuando llega: bajo separado para MODO BAJO y el compás de entrada justo
+  (si ya los moviste, quedan donde los dejaste). Un PLAY apretado mientras carga arranca apenas está
+  listo; si el tema ya sonaba, no se corta: se acomoda cuando lo parás.
 - **Carpetas de música:** por defecto `~/Music/dj-palooza` y `audio/`. Para usar otras, definí
   `DJ_PALOOZA_MUSIC` (varias carpetas separadas por `;` en Windows).
 - **Puerto:** `DJ_PALOOZA_PORT` (por defecto 8000). `DJ_PALOOZA_ANALYZE=0` no analiza al arrancar.

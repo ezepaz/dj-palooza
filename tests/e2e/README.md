@@ -24,6 +24,7 @@ número exacto.
 | Prueba | Qué cubre |
 |---|---|
 | `smoke.js` | Carga sin internet, setlist, decks, HUD. |
+| `arranque.js` | Arranque lento (la biblioteca llega tarde): los decks cargan igual y, cuando llega, pasan al bajo separado y a su compás de entrada con la grilla verdadera; lo que moviste antes (posición, CUE, tempo) se respeta; si ya sonaba no se corta y se arregla al pararlo; PLAY apretado mientras espera arranca apenas carga. |
 | `ui.js` | MODO BAJO con ganancias reales, HUD de bajo, hoja para imprimir, VJ, flujo del show, biblioteca, consola abierta con la lista abajo (en 1920x1080 al 125 % y en 1600x1000: nada cortado, BROWSE deja el tema a la vista), mixer en el medio con los dos canales completos y el engranaje de la salida de audio, cada deck con título, artista, estado y tiempo que falta, CUE y PLAY grandes en cada deck (lugar, luces y clic en PLAY), crossfader abajo del mixer (y arriba con la consola cerrada), arriba una sola línea con el piloto, atajos. |
 | `midi.js` | WeGO3 simulado: cada control, luces, toma suave, jog. |
 | `pilot.js` | Piloto: mezcla por frase (entrada, fase, graves), EXTENDER sin cortes, SALTAR, MEZCLAR YA, control manual, ECO. |

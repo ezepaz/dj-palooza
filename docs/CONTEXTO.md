@@ -1,6 +1,6 @@
 # Contexto, decisiones y plan
 
-Última actualización: 2026-12-28. Para las reglas y la arquitectura, ver [AGENTS.md](../AGENTS.md).
+Última actualización: 2026-12-31. Para las reglas y la arquitectura, ver [AGENTS.md](../AGENTS.md).
 
 ## Historia y decisiones
 
@@ -222,6 +222,23 @@ temas con el medio beat bien:
       pads 38x25 (antes 48x25) y la lista sigue en 7 temas; en 1920x940 100x58 px y 16 temas, en
       1366x650 56x54 px, todo a la vista (el pitch queda más angosto, como antes). `tests/e2e/ui.js`
       mide tamaño, lugar y luces, y hace clic en PLAY del deck B para arrancarlo y pararlo.
+- [x] Arranque lento (31/12, el usuario pidió arreglarlo): si la biblioteca llegaba después de los
+      2,5 s que espera `loadInitialDecks`, los decks cargaban el audio original (sin stems: MODO BAJO
+      solo bajaba los graves) y con la grilla supuesta (BPM del CSV y offset 0: entrada y CUE corridos,
+      en algunos temas del setlist hasta 2,7 s), y nada los recargaba. Ahora `loadOnDeck` anota en
+      `blindLoad` lo que cargó sin la biblioteca (posición y CUE) y, cuando llega, `onLibraryLoaded`
+      llama a `reloadBlind`: pasa al audio de stems (`openSource`, que arranca en la posición aunque le
+      den PLAY mientras carga) y lo deja en la entrada con la grilla verdadera, salvo que el usuario lo
+      haya movido (posición o CUE: se respetan). Cambiar el `src` vuelve `playbackRate` a 1 en Chrome
+      (medido), así que repone el tempo del deck. Si el deck ya sonaba no se corta: el evento `pause`
+      lo reintenta 700 ms después (no con el CUE mantenido). PLAY general apretado durante la espera
+      ya no carga a ciegas: avisa «CARGANDO» y arranca en `loadInitialDecks` (`playWhenLoaded`).
+      Prueba nueva `tests/e2e/arranque.js` (biblioteca demorada por intercepción, 20 controles).
+- [ ] Pendiente (encontrado el 31/12, ya pasaba antes): al cargar otro tema en un deck, Chrome vuelve
+      `playbackRate` a 1 pero `engine.deck(id).state.pitch` queda como estaba: el tema nuevo suena a su
+      tempo original y la pantalla (pitch, BPM) muestra el tempo anterior (medido: +2 % en pantalla,
+      1,00 en el reproductor). Arreglo probable: reponer `ed.playAt(ed.getRate())` en `openSource`, como
+      hace `reloadBlind`, y correr pilot, learn y diag (el piloto fija el tempo en cada mezcla).
 - [ ] Ideas de interfaz sugeridas el 29/12 que quedaron para después: nombres HOT CUE / LOOP / SALTO
       sobre cada grupo de botones y el tamaño del salto junto a ‹ ›; pestañas SETLIST / BIBLIOTECA / PLAYLISTS / HISTORIAL
       en la lista de abajo (lo que se carga de afuera del setlist entra como próximo); arrastrar un tema
@@ -244,9 +261,8 @@ temas con el medio beat bien:
       encabezado LAME (ver «Datos de rekordbox»).
 - [ ] Pendiente: con la compu muy cargada (31/12: el Chrome del usuario usaba más de un núcleo) la
       página tardó de 10 a 40 s en cargar y fallaron pruebas de tiempos: MODO BAJO al arrancar en
-      ui.js (si la biblioteca llega después de los 2,5 s que espera `loadInitialDecks`, el deck A se
-      carga sin stems y no se recarga cuando llega: `onLibraryLoaded` solo refresca el análisis), la
-      preescucha del CUE en deck.js y el carril del crossfader en learn.js (29 puntos). Con la versión
-      anterior fallaba igual (prueba A/B) y con la compu tranquila pasa todo. Si learn.js falla a la
-      mitad, deja una mezcla en la base de prueba: reiniciar `servidor.js` (copia nueva) antes de
-      volver a correrla.
+      ui.js (la biblioteca llegaba tarde y el deck A quedaba sin stems; arreglado el mismo día, ver
+      «Arranque lento»), la preescucha del CUE en deck.js y el carril del crossfader en learn.js
+      (29 puntos). Con la versión anterior fallaba igual (prueba A/B) y con la compu tranquila pasa
+      todo. Si learn.js falla a la mitad, deja una mezcla en la base de prueba: reiniciar
+      `servidor.js` (copia nueva) antes de volver a correrla.

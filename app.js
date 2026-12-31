@@ -42,6 +42,10 @@
     const deckSrc = { A: null, B: null };
     let decksReady = false;
     let libraryReady = false;
+    // Temas cargados antes de que llegara la biblioteca (arranque lento): sin ella no se sabe si tienen
+    // el bajo separado (stems) ni dónde cae su grilla. Cuando llega se cargan bien (reloadBlind).
+    const blindLoad = { A: null, B: null };
+    let playWhenLoaded = false;      // PLAY apretado mientras la carga inicial espera la biblioteca
     // Tiempo extra del show: EXTENDER manual (suma al total) e improvisación planificada
     let showExtra = parseFloat(localStorage.getItem(LS.extra)) || 0;
     let showExtraBeforeClimax = parseFloat(localStorage.getItem(LS.extraClimax)) || 0;
@@ -271,29 +275,41 @@
         el.load();
     }
 
+    // Pone el audio en el deck y espera a que se pueda usar. startAt: dónde arranca si le dan PLAY
+    // mientras carga. Si el de stems no abre (archivo borrado de la caché), va el original.
+    async function openSource(id, t, src, startAt = null) {
+        const el = players[id];
+        applySource(id, src);
+        if (startAt !== null) el.currentTime = startAt;
+        let ok = await waitMeta(el);
+        if (!ok && src.stems && deckLoaded[id] === t) {
+            applySource(id, { url: `media/${encodeURIComponent(libIdOf(t))}`, stems: false, gain: 1 });
+            if (startAt !== null) el.currentTime = startAt;
+            ok = await waitMeta(el);
+        }
+        return ok;
+    }
+
     // Carga un tema en un deck y lo deja en su compás de entrada (o en seekPos)
     async function loadOnDeck(id, t, { seekPos = null, play = false } = {}) {
         const el = players[id];
         if (!el || !t) return false;
         if (isDeckPlaying(id) && deckLoaded[id] !== t) { status(`EL DECK ${id} ESTÁ SONANDO`); return false; }
         deckLoaded[id] = t;
+        const blind = !libraryReady; // sin la biblioteca no se sabe si tiene stems ni dónde cae la grilla
         const src = await resolveSource(t);
         if (deckLoaded[id] !== t) return false; // se cargó otro mientras tanto
         if (!src) {
             el.pause();
             if (deckSrc[id]) { el.removeAttribute('src'); el.load(); deckSrc[id] = null; }
+            blindLoad[id] = blind ? { t, pos: null, cue: null } : null;
+            if (blind && libraryReady) reloadBlind(id); // la biblioteca llegó mientras tanto
             status(`"${t.title}": SIN ARCHIVO DE AUDIO`);
             updateHud(true);
             return false;
         }
         if (deckSrc[id] !== src.url) {
-            applySource(id, src);
-            let ok = await waitMeta(el);
-            if (!ok && src.stems && deckLoaded[id] === t) {
-                // Sin stems (archivo borrado de la caché): el original
-                applySource(id, { url: `media/${encodeURIComponent(libIdOf(t))}`, stems: false, gain: 1 });
-                ok = await waitMeta(el);
-            }
+            const ok = await openSource(id, t, src);
             if (deckLoaded[id] !== t) return false;
             if (!ok) { status(`NO SE PUDO ABRIR "${t.title}"`); return false; }
         } else if (D() && D().D[id].track !== t) D().refresh(id); // mismo audio, otro ítem del setlist
@@ -301,22 +317,60 @@
             const target = seekPos !== null ? seekPos : entryPos(t, id);
             if (D()) D().seek(id, target); else el.currentTime = target;
         }
+        // Sin la biblioteca: se anota dónde quedó y su CUE, para saber después si alguien los movió
+        blindLoad[id] = blind ? { t, pos: D() ? D().pos(id) : el.currentTime, cue: D() ? D().D[id].cuePoint : null } : null;
         if (play) { ensureAudioEngine(); el.play().catch(err => console.warn('No se pudo reproducir:', err)); }
+        if (blind && libraryReady) reloadBlind(id); // la biblioteca llegó mientras cargaba
         updateHud(true);
         renderSetlistSoon();
         return true;
     }
 
+    // Arranque lento: el tema se cargó antes de que llegara la biblioteca, con el audio original (sin el
+    // bajo separado para MODO BAJO) y una grilla supuesta (la entrada y el CUE un poco corridos). Ahora se
+    // carga bien: si nadie lo movió, queda en su compás de entrada; si lo moviste, donde lo dejaste, y tu
+    // CUE también. Si está sonando no se corta: se arregla cuando lo pares.
+    async function reloadBlind(id) {
+        const b = blindLoad[id], t = deckLoaded[id], el = players[id];
+        if (!b || !libraryReady) return;
+        if (b.t !== t) { blindLoad[id] = null; return; }
+        const busy = () => isDeckPlaying(id) || !!(D() && D().D[id].cueHold);
+        if (busy()) return;
+        if (!deckSrc[id]) { blindLoad[id] = null; loadOnDeck(id, t); return; } // no había audio: se prueba de nuevo
+        const src = await resolveSource(t);
+        if (blindLoad[id] !== b || deckLoaded[id] !== t || busy()) return;
+        blindLoad[id] = null;
+        if (!src) return;
+        const dd = D() ? D().D[id] : null;
+        const now = dd ? D().pos(id) : el.currentTime;
+        const target = b.pos !== null && Math.abs(now - b.pos) > 0.02 ? now : entryPos(t, id);
+        const cue = dd && b.cue !== null && Math.abs(dd.cuePoint - b.cue) > 0.001 ? dd.cuePoint : entryPos(t, id);
+        if (src.url !== deckSrc[id]) {
+            const ok = await openSource(id, t, src, target);
+            if (deckLoaded[id] !== t) return;
+            if (!ok) { status(`NO SE PUDO ABRIR "${t.title}"`); return; }
+            // Cambiar el audio vuelve la velocidad del reproductor a 1: se repone el tempo del deck
+            const ed = engine && engine.ready && engine.deck(id);
+            if (ed) ed.playAt(ed.getRate());
+        }
+        if (dd) dd.cuePoint = cue;
+        if (!isDeckPlaying(id)) { if (D()) D().seek(id, target); else el.currentTime = target; }
+        updateHud(true);
+        renderSetlistSoon();
+    }
+
     function loadInitialDecks() {
         if (!setlist.length || anyPlaying()) return;
         if (!libraryReady && !loadInitialDecks.waited) {
-            // Con la biblioteca se sabe si hay stems: se espera un poco
+            // Con la biblioteca se sabe si hay stems: se espera un poco (si llega después, se corrige)
             loadInitialDecks.waited = true;
             setTimeout(() => { if (!decksReady) loadInitialDecks(); }, 2500);
             return;
         }
         decksReady = true;
-        loadOnDeck(activeDeck, setlist[activeTrackIndex]);
+        const play = playWhenLoaded, t = setlist[activeTrackIndex];
+        playWhenLoaded = false;
+        loadOnDeck(activeDeck, t, { play }).then(ok => { if (ok && play) status(`AL AIRE: ${t.title}`); });
         prepareNext();
         updateNotes();
     }
@@ -403,6 +457,12 @@
         }
         if (!deckLoaded[activeDeck] || !deckSrc[activeDeck]) {
             if (!setlist.length) { status('NO HAY SETLIST'); return; }
+            if (!decksReady && !libraryReady && loadInitialDecks.waited) {
+                // La carga inicial espera la biblioteca (para tener el bajo separado): arranca apenas cargue
+                playWhenLoaded = true;
+                status('CARGANDO: ARRANCA APENAS ESTÉ LISTO');
+                return;
+            }
             loadOnDeck(activeDeck, setlist[activeTrackIndex], { play: true }).then(() => { prepareNext(); });
             return;
         }
@@ -998,6 +1058,8 @@
             const el = players[id];
             el.addEventListener('ended', () => onEnded(id));
             ['play', 'pause'].forEach(ev => el.addEventListener(ev, () => updateHud(true)));
+            // Arranque lento: si el tema ya sonaba cuando llegó la biblioteca, se carga bien al pararlo
+            el.addEventListener('pause', () => { if (blindLoad[id] && libraryReady) setTimeout(() => reloadBlind(id), 700); });
         });
         // El motor se crea con el primer gesto (política de audio del navegador)
         const unlock = () => { ensureAudioEngine(); };
@@ -1101,6 +1163,7 @@
             linkByTitle();
             if (D()) ['A', 'B'].forEach(id => { if (players[id] && players[id].src) D().refresh(id); });
             if (first && !decksReady) loadInitialDecks();
+            ['A', 'B'].forEach(id => { if (blindLoad[id]) reloadBlind(id); });
             renderSetlist();
         }
     };
